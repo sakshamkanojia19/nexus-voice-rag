@@ -259,6 +259,31 @@ TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "").strip()
 # cleanly; raising it starts discarding real answers. 0 disables the check.
 WEB_SEARCH_MIN_RELEVANCE: float = float(os.getenv("WEB_SEARCH_MIN_RELEVANCE", "0.2"))
 
+# ── Rate limiting (our own callers) ─────────────────────────────────────────
+# Requests a minute per caller, per route group; see ratelimit.py. Signed-in
+# callers are counted per account, anonymous ones per IP. Each budget refills
+# continuously, so a quiet caller can still burst a full minute's worth. 0
+# disables one group; RATE_LIMIT_ENABLED=false disables them all.
+#
+# Defaults sit well above what the UI itself generates: a fast voice exchange
+# is ~10 turns a minute with at most two transcriptions each, autocomplete is
+# debounced to one request per typing pause, and history sync is one write per
+# settled turn plus a burst of ten on first sign-in.
+RATE_LIMIT_ENABLED: bool = _bool(os.getenv("RATE_LIMIT_ENABLED"), True)
+RATE_LIMIT_CHAT_PER_MIN: int = int(os.getenv("RATE_LIMIT_CHAT_PER_MIN", "30"))
+# Counted per file, not per request: embedding cost scales with what is sent.
+RATE_LIMIT_UPLOAD_PER_MIN: int = int(os.getenv("RATE_LIMIT_UPLOAD_PER_MIN", "20"))
+RATE_LIMIT_TRANSCRIBE_PER_MIN: int = int(os.getenv("RATE_LIMIT_TRANSCRIBE_PER_MIN", "60"))
+RATE_LIMIT_SUGGEST_PER_MIN: int = int(os.getenv("RATE_LIMIT_SUGGEST_PER_MIN", "120"))
+RATE_LIMIT_SYNC_PER_MIN: int = int(os.getenv("RATE_LIMIT_SYNC_PER_MIN", "60"))
+# How many proxies in front of this server append to X-Forwarded-For. 0 means
+# none: the TCP peer is the client. Behind a single reverse proxy that appends
+# the address it saw (a typical nginx) set 1; for a managed load balancer,
+# check what it writes into the header and count its entries. Too low and
+# every anonymous caller shares the proxy's budget; too high and a caller can
+# pick their own IP by sending the header themselves.
+TRUSTED_PROXY_HOPS: int = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
+
 HOST: str = os.getenv("HOST", "0.0.0.0")
 PORT: int = int(os.getenv("PORT", "8000"))
 

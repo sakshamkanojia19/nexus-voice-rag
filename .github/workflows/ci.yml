@@ -32,6 +32,7 @@ jobs:
       - run: python -m backend.auth_test
       - run: python -m backend.conversations_test
       - run: python -m backend.web_search_test
+      - run: python -m backend.ratelimit_test
 
   frontend:
     name: Frontend typecheck, tests and build

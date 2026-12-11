@@ -21,6 +21,8 @@ nexus/
 │   │                                       redacts it from logs/errors, never persists or caches it; signed-in callers only
 │   ├── auth.py                           ★ request identity: verifies Supabase JWTs (JWKS) or issues an httpOnly
 │   │                                       anonymous cookie → Principal.owner_key; identity never read from the body
+│   ├── ratelimit.py                      per-caller token buckets on the spending routes: account when signed in, IP when
+│   │                                       anonymous (cookies are free to discard); 429 + Retry-After; trusted-proxy XFF
 │   ├── conversations.py                  conversation history in Supabase Postgres via PostgREST (list/get/upsert/delete),
 │   │                                       scoped by owner_key; degrades to the client's local cache when unavailable
 │   ├── context_builder.py                system prompts per mode (agent / instant / quick voice): persona, today's date,
@@ -42,7 +44,8 @@ nexus/
 │   │                                       auth_test (forged ownership is rejected) · credentials_test (key handling) ·
 │   │                                       providers_test (key → own provider only) · conversations_test (owner isolation,
 │   │                                       no hard Supabase dependency) · stt_test (fallback ladder, hallucination filter) ·
-│   │                                       identity_test (identity fast path) · web_search_test (relevance guard)
+│   │                                       identity_test (identity fast path) · web_search_test (relevance guard) ·
+│   │                                       ratelimit_test (budgets hold against cookie-clearing, forged XFF, the socket)
 │   ├── .env.example                      documented settings template
 │   └── .env                              (gitignored, copy from .env.example)
 │
@@ -193,6 +196,7 @@ nexus/
 - **A key goes only to its own provider.** `providers.py` routes by prefix; a feature the provider lacks is unavailable rather than served with another vendor's key, and a user key is never swapped for the server's key.
 - **User keys are request-scoped.** Never persisted, logged (use `credentials.redact()`), or placed in the shared model-client cache in `agent.py`; accepted only from a signed-in account.
 - **Ownership comes from the verified principal** (`auth.Principal.owner_key`), never from the request body. Documents persist in Qdrant scoped per account; conversations are keyed `(owner_key, id)` in Supabase.
+- **A new spending route gets a rate limit.** Depend on `ratelimit.limited(<group>)` instead of `require_principal`; it resolves the principal first, so sign-in errors still win over 429s.
 - **Conversation sync never blocks chat.** `conversations.py` logs and returns empty/False on failure; the client keeps its local cache.
 - **Voice decision logic stays pure** in `lib/` (endpointing, prosody, voice-gate, echo, accessGate) with a matching `*.test.mjs`; hooks hold the state.
 - Frontend is **strict TS with `noUnusedLocals` / `noUnusedParameters`** — keep imports and params clean (`npm run lint`).
@@ -205,5 +209,6 @@ cd frontend && npm run dev                                 # frontend → http:/
 # tests
 cd frontend && npm test && npm run lint
 python -m backend.auth_test                                # likewise: credentials_test, providers_test,
-                                                           # conversations_test, stt_test, identity_test, web_search_test
+                                                           # conversations_test, stt_test, identity_test, web_search_test,
+                                                           # ratelimit_test
 ```

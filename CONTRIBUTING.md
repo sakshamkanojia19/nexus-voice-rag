@@ -24,6 +24,7 @@ python -m backend.providers_test
 python -m backend.auth_test
 python -m backend.conversations_test
 python -m backend.web_search_test
+python -m backend.ratelimit_test
 ```
 
 All of it must pass. `npm run lint` is not advisory — the frontend is strict TS

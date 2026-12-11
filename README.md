@@ -91,6 +91,7 @@ Nexus is built the other way around:
 - **Supabase auth** (Google sign-in), verified server-side via JWKS
 - **BYOK** — users bring their own OpenAI, xAI (Grok) or Groq key, routed by its prefix: per-request, never stored, never logged, redacted from errors, and never sent to any provider but its own
 - `REQUIRE_USER_API_KEY=true` → **your key is never spent on strangers** — chat, transcription *and* document embedding all bill the caller
+- **Per-caller rate limits** on every route that spends: counted per account when signed in, per IP when anonymous, so clearing cookies doesn't reset the budget. Over the limit is a 429 with `Retry-After`
 - Conversations sync across devices, local-first
 - Everything degrades gracefully — vector DB down? Chat and voice keep working
 
@@ -267,6 +268,8 @@ The knobs that matter (every setting is documented inline in [backend/config.py]
 | `REQUIRE_AUTH` | on if Supabase set | Sign-in gates all spending routes |
 | `REQUIRE_USER_API_KEY` | `false` | **Set `true` for public deployments** |
 | `ALLOWED_ORIGINS` | localhost dev ports | CORS allowlist — add your production origin |
+| `RATE_LIMIT_*_PER_MIN` | chat 30 · upload 20 files · transcribe 60 · suggest 120 · sync 60 | Per-caller budgets, refilled continuously. `RATE_LIMIT_ENABLED=false` turns them off |
+| `TRUSTED_PROXY_HOPS` | `0` | Proxies in front of the API that append to `X-Forwarded-For`, so anonymous callers are counted by their real IP |
 
 </details>
 
@@ -305,6 +308,7 @@ gcloud run deploy nexus-api --source . --region asia-south1 \
 - [ ] `REQUIRE_AUTH=true` + `REQUIRE_USER_API_KEY=true` — visitors spend **their** keys, never yours. With both set you can leave `OPENAI_API_KEY` unset entirely: nothing on a request path falls back to a server key, so there is no bill to cap
 - [ ] `STT_BACKEND=openai` — no GPU in Cloud Run; hosted Whisper bills each user's own OpenAI or Groq key, and the server never runs Whisper itself (xAI has no hosted STT, so Grok users get the browser's recognizer)
 - [ ] `COOKIE_SECURE=true` and your Vercel domain in `ALLOWED_ORIGINS`
+- [ ] `TRUSTED_PROXY_HOPS` set to the number of proxies in front of the API, so anonymous visitors are rate-limited by their own IP
 - [ ] Secrets in the platform's secret manager — `backend/.env` is gitignored and stays local
 - [ ] Optional: `--min-instances 1` to kill cold starts
 
@@ -326,6 +330,7 @@ python -m backend.providers_test    # 20 checks
 python -m backend.auth_test
 python -m backend.conversations_test
 python -m backend.web_search_test   # 13 checks
+python -m backend.ratelimit_test    # 28 checks
 ```
 
 ---

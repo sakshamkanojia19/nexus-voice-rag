@@ -173,11 +173,18 @@ def test_transcribe_is_not_an_open_door() -> None:
 
     import backend.main as m
 
-    params = inspect.signature(m.transcribe_endpoint).parameters
-    defaults = [p.default for p in params.values()]
-    has_principal_dep = any(
-        getattr(d, "dependency", None) is auth.require_principal for d in defaults
-    )
+    def requires_principal(fn, depth: int = 0) -> bool:
+        # Directly, or through a wrapper such as the rate limiter's dependency,
+        # which resolves `require_principal` before spending the caller's budget.
+        for p in inspect.signature(fn).parameters.values():
+            dep = getattr(p.default, "dependency", None)
+            if dep is auth.require_principal:
+                return True
+            if dep is not None and depth < 2 and requires_principal(dep, depth + 1):
+                return True
+        return False
+
+    has_principal_dep = requires_principal(m.transcribe_endpoint)
     check("/transcribe requires a verified principal", has_principal_dep)
 
 

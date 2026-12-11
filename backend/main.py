@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
  
-from . import agent, config, conversations, identity, providers, stt, suggest as suggest_api
+from . import agent, config, conversations, identity, providers, ratelimit, stt, suggest as suggest_api
 from .auth import Principal, get_principal, principal_for_ws, probe_supabase, require_principal
 from .credentials import (
     Credentials,
@@ -324,7 +324,10 @@ async def health(principal: Principal = Depends(get_principal)) -> dict:
 
 
 @app.get("/suggest")
-async def suggest(q: str = "", lang: str = "en", _: Principal = Depends(get_principal)) -> dict:
+async def suggest(
+    q: str = "", lang: str = "en",
+    _: Principal = Depends(ratelimit.limited(ratelimit.SUGGEST, get_principal)),
+) -> dict:
     """Query autocomplete for the composer. Relayed rather than called from the
     browser because the upstream endpoints send no CORS headers."""
     return {"suggestions": await suggest_api.suggest(q, lang)}
@@ -358,7 +361,7 @@ def _canned_stream(text: str):
 @app.post("/chat")
 async def chat(
     req: ChatRequest,
-    principal: Principal = Depends(require_principal),
+    principal: Principal = Depends(ratelimit.limited(ratelimit.CHAT)),
     creds: Credentials = Depends(get_credentials),
 ):
     # Identity questions are answered from our own definition, not the model's
@@ -416,6 +419,7 @@ async def chat(
 
 @app.post("/upload")
 async def upload(
+    request: Request,
     files: list[UploadFile] = File(...),
     principal: Principal = Depends(require_principal),
     creds: Credentials = Depends(get_credentials),
@@ -437,6 +441,9 @@ async def upload(
                 "search and voice work with your current key."
             ),
         )
+    # Charged per file, after the key checks: embedding cost scales with what
+    # is sent, and a request we were going to refuse anyway shouldn't spend.
+    ratelimit.enforce(ratelimit.UPLOAD, principal, request, cost=len(files))
     owner = principal.owner_key
     max_bytes = config.MAX_UPLOAD_MB * 1024 * 1024
     results: list[dict] = []
@@ -502,7 +509,7 @@ class ConversationBody(BaseModel):
 async def put_conversation(
     conversation_id: str,
     body: ConversationBody,
-    principal: Principal = Depends(require_principal),
+    principal: Principal = Depends(ratelimit.limited(ratelimit.SYNC)),
 ) -> dict:
     ok = await conversations.upsert(
         principal.owner_key, conversation_id, body.title, body.messages,
@@ -512,7 +519,7 @@ async def put_conversation(
 
 @app.delete("/conversations/{conversation_id}")
 async def delete_conversation(
-    conversation_id: str, principal: Principal = Depends(require_principal),
+    conversation_id: str, principal: Principal = Depends(ratelimit.limited(ratelimit.SYNC)),
 ) -> dict:
     return {"deleted": await conversations.delete(principal.owner_key, conversation_id)}
 
@@ -525,7 +532,7 @@ async def transcribe_endpoint(
     language: str = Form(""),
     # This route had no identity check at all, so anyone who could reach the
     # server could spend its transcription budget by posting audio at it.
-    _: Principal = Depends(require_principal),
+    _: Principal = Depends(ratelimit.limited(ratelimit.TRANSCRIBE)),
     creds: Credentials = Depends(get_credentials),
 ):
     try:
@@ -596,6 +603,16 @@ async def ws(websocket: WebSocket) -> None:
                 )
             except Exception as e:  # noqa: BLE001
                 await websocket.send_json({"type": "error", "message": f"bad payload: {e}"})
+                continue
+
+            # Counted per turn, same budget as /chat: one socket would otherwise
+            # be a way around the HTTP limit.
+            wait = ratelimit.check(ratelimit.CHAT, principal, websocket)
+            if wait is not None:
+                await websocket.send_json({
+                    "type": "error", "message": ratelimit.message(ratelimit.CHAT, wait),
+                    "retry_after": wait,
+                })
                 continue
 
             canned = identity.match_identity_intent(req.message)

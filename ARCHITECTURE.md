@@ -164,6 +164,30 @@ and only the first action that would *spend money* — sending a message, upload
 triggers the sign-in / add-key flow. After it's satisfied, the action you originally
 attempted runs automatically.
 
+**One rule holds everywhere: your user ID never comes from the request — it comes from
+the verified token.** And it's built into the storage, not left to discipline:
+
+- The conversations table's primary key isn't the conversation ID, it's
+  `(owner, conversation ID)` together. Every lookup is owner-scoped *by construction*: a
+  conversation ID from another account simply matches no row, and forgetting a `WHERE`
+  clause in some future query still can't cross accounts.
+- In Qdrant the owner filter runs *inside* the vector search, so another account's chunks
+  are never retrieved in the first place — there is no moment where they sit in memory
+  waiting to be filtered out.
+- Older clients still send a `session_id` with `/chat` and `/transcribe`. It's accepted so
+  they keep working, and ignored entirely.
+
+**Rate limits work in both directions.** When a provider rate-limits *us*, its
+`Retry-After` is passed through to you as a plain sentence ("try again in about 20
+seconds"), and when Groq's hosted search starts refusing, that tier is paused for two
+minutes while the free tiers answer. In the other direction, `ratelimit.py` limits *callers*: every route that
+spends (chat, voice turns over the socket, uploads per file, transcription, autocomplete,
+history sync) has a per-minute budget. A signed-in caller is counted per account. An
+anonymous one is counted per IP, because an anonymous cookie can be thrown away for free,
+and a budget keyed on it would reset whenever someone cleared their cookies. Over the
+limit you get a 429 with `Retry-After`, the same contract the app already honours from its
+providers.
+
 ---
 
 ## 5. Where your data lives
@@ -210,6 +234,7 @@ the model is told to say plainly that it can't check your files right now.
 | `stt.py` | Speech-to-text: GPU faster-whisper with an automatic fallback ladder down to CPU — voice never dies because CUDA broke |
 | `auth.py` / `identity.py` | Verifies who is calling; never trusts the browser |
 | `credentials.py` | Handles user keys without ever keeping them |
+| `ratelimit.py` | Per-caller budgets on everything that spends; 429 + `Retry-After` when you're over |
 | `providers.py` | Which API a key belongs to, and what that provider can and can't do |
 | `conversations.py` | Conversation sync storage |
 | `suggest.py` | Search suggestions |
