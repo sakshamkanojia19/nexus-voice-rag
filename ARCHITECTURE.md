@@ -202,6 +202,14 @@ providers.
 If Qdrant is down, document search degrades gracefully — chat and voice keep working, and
 the model is told to say plainly that it can't check your files right now.
 
+The backend is stateless where it matters for correctness: everything durable is in Qdrant
+and Postgres. What it keeps in memory is there for speed: model clients and per-key vector
+store wrappers (connection reuse), and each account's list of document names (so a chat
+turn doesn't scroll the whole collection first). Each cache is bounded, and every one can
+be lost or rebuilt without changing an answer. The document-name list also expires after
+30 seconds, so behind a load balancer a file uploaded through one instance shows up on
+the others by the next turn or so.
+
 ---
 
 ## 6. The API between the two halves

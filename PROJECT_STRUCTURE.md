@@ -197,6 +197,7 @@ nexus/
 - **User keys are request-scoped.** Never persisted, logged (use `credentials.redact()`), or placed in the shared model-client cache in `agent.py`; accepted only from a signed-in account.
 - **Ownership comes from the verified principal** (`auth.Principal.owner_key`), never from the request body. Documents persist in Qdrant scoped per account; conversations are keyed `(owner_key, id)` in Supabase.
 - **A new spending route gets a rate limit.** Depend on `ratelimit.limited(<group>)` instead of `require_principal`; it resolves the principal first, so sign-in errors still win over 429s.
+- **Durable state lives in Qdrant and Postgres only.** In-process caches (model clients, per-key vector stores, document names) must be safe to lose or to diverge between instances — bounded, and expiring where another instance can change the truth.
 - **Conversation sync never blocks chat.** `conversations.py` logs and returns empty/False on failure; the client keeps its local cache.
 - **Voice decision logic stays pure** in `lib/` (endpointing, prosody, voice-gate, echo, accessGate) with a matching `*.test.mjs`; hooks hold the state.
 - Frontend is **strict TS with `noUnusedLocals` / `noUnusedParameters`** — keep imports and params clean (`npm run lint`).

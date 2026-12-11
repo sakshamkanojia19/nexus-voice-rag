@@ -20,6 +20,7 @@ import hashlib
 import io
 import logging
 import re
+import time
 import uuid
 from collections import OrderedDict
 
@@ -125,8 +126,12 @@ class DocumentStore:
         self.collection = config.QDRANT_COLLECTION
         # Filenames per session. Only changes on add/delete, but `_prepare()` needs
         # it on every chat turn — without this we'd scroll the whole collection
-        # before each answer. Invalidated in add()/delete().
-        self._names_cache: dict[str, list[str]] = {}
+        # before each answer. Invalidated in add()/delete(), which covers this
+        # process; the TTL covers every other one. Behind a load balancer the
+        # upload can land on a different instance than the next chat turn, and
+        # without an expiry that instance would keep telling the model the
+        # document doesn't exist for as long as it stayed up.
+        self._names_cache: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
         # One vector store per distinct API key, keyed by digest rather than the
         # key itself: dict keys surface in reprs, tracebacks and heap dumps, and
         # a key that reaches a log is a key you have to rotate.
@@ -140,6 +145,13 @@ class DocumentStore:
     #: shared QdrantClient plus an httpx pool to OpenAI, so the cost of holding
     #: one is small — but unbounded growth on a public deployment is not.
     _VS_CACHE_MAX = 32
+    #: How stale another instance's view of a user's filenames may get. Short
+    #: enough that a document uploaded elsewhere shows up on the next turn but
+    #: one; long enough that a conversation pays for the scroll once, not per turn.
+    _NAMES_TTL_S = 30.0
+    #: Owners whose filenames are held. One short list each, but one per caller
+    #: is still unbounded growth on a public deployment.
+    _NAMES_CACHE_MAX = 4096
 
     def _verify_dim(self) -> None:
         """Check the collection's vector width against the configured model.
@@ -357,19 +369,32 @@ class DocumentStore:
         finally:
             self._names_cache.pop(session_id, None)
 
+    def _cached_names(self, session_id: str) -> list[str] | None:
+        entry = self._names_cache.get(session_id)
+        if entry is None:
+            return None
+        expires, names = entry
+        if time.monotonic() >= expires:
+            self._names_cache.pop(session_id, None)
+            return None
+        return names
+
     async def doc_names(self, session_id: str) -> list[str]:
         """Cached — called on every chat turn, so it must not hit the network."""
-        cached = self._names_cache.get(session_id)
+        cached = self._cached_names(session_id)
         if cached is not None:
             return cached
         names = [d["name"] for d in await self.list(session_id)]
-        self._names_cache[session_id] = names
+        self._names_cache[session_id] = (time.monotonic() + self._NAMES_TTL_S, names)
+        self._names_cache.move_to_end(session_id)
+        if len(self._names_cache) > self._NAMES_CACHE_MAX:
+            self._names_cache.popitem(last=False)
         return names
 
     async def has_documents(self, session_id: str) -> bool:
         """Cheap existence check — fetch at most one point instead of scrolling
         every chunk in the session (which list() does)."""
-        if self._names_cache.get(session_id):
+        if self._cached_names(session_id):
             return True
 
         def _probe() -> bool:
