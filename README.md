@@ -56,7 +56,7 @@ Nexus is built the other way around:
 - **Never talks to itself** — guarded VAD thresholds, fuzzy echo matching, sentence-level echo surgery on mixed recordings
 - **15 languages, 7 of them Indian** (17 with regional English) — Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati and Punjabi alongside English, Urdu, Arabic, Chinese, Japanese and major European languages; recognition, transcription and replies all follow the chosen language
 - **22+ voice personas** — every system voice becomes a named agent with a locale-correct name: *Priya* for Hindi, *Kai* for UK English, *Greta* for German
-- **TTS is browser-native `speechSynthesis` by choice** — zero-cost, offline, streams sentence-by-sentence; the swap seam for a studio-quality streaming vendor is [`useSpeech.ts`](frontend/src/hooks/useSpeech.ts)
+- **Natural on-device voice** — replies are read by a Piper neural voice running in the browser (Web Worker, ONNX), downloaded once and cached, so speech costs the server nothing; the system voice covers other languages. Streams sentence-by-sentence; see [`useSpeech.ts`](frontend/src/hooks/useSpeech.ts)
 - **Speaks while it works** — "One sec, looking that up" the instant a search starts
 
 </td>
@@ -109,7 +109,7 @@ flowchart LR
     A["🎤 Silero VAD<br/><i>in-browser ONNX<br/>32ms frames · free</i>"] --> B["🧠 Endpointing<br/><i>grammar + prosody<br/>700–4000ms hold</i>"]
     B --> C["📝 faster-whisper<br/><i>large-v3-turbo on GPU<br/>decodes DURING the hold</i>"]
     C --> D["🤖 Agent<br/><i>docs + web tools<br/>speaks while searching</i>"]
-    D --> E["🔊 Browser TTS<br/><i>sentence-by-sentence<br/>as tokens stream · free</i>"]
+    D --> E["🔊 On-device Piper TTS<br/><i>sentence-by-sentence<br/>as tokens stream · free</i>"]
     E -.->|"barge-in: pause → confirm → resume/commit"| A
 ```
 

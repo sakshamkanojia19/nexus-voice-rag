@@ -38,4 +38,15 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
   },
+  // The Piper worker (lib/piper.worker.ts) loads its runtime with dynamic
+  // imports, which only an ES-module worker build can split.
+  worker: {
+    format: "es",
+  },
+  // Pre-bundled at dev-server start. Found only when the worker first imports
+  // it, the dev server re-optimised and reloaded the page, which dropped a
+  // voice call that had just started.
+  optimizeDeps: {
+    include: ["@mintplex-labs/piper-tts-web"],
+  },
 });

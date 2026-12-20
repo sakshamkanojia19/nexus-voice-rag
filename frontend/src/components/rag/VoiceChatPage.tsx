@@ -1,7 +1,7 @@
 import { motion } from "framer-motion";
 import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { VoiceOption } from "@/hooks/useSpeech";
+import type { NaturalVoiceOption, VoiceOption } from "@/hooks/useSpeech";
 import { VoiceOrb, type VoiceVizState } from "./VoiceOrb";
 import { VoiceMenu } from "./VoiceMenu";
 import { LanguageMenu } from "./LanguageMenu";
@@ -23,6 +23,7 @@ interface VoiceChatPageProps {
   onEnd: () => void;
   // Voice + language pickers (live, mid-call).
   voices: VoiceOption[];
+  naturalVoices?: NaturalVoiceOption[];
   selectedVoice: string | null;
   activeVoiceName: string | null;
   onSelectVoice: (name: string | null) => void;
@@ -60,6 +61,7 @@ export function VoiceChatPage({
   onInterrupt,
   onEnd,
   voices,
+  naturalVoices,
   selectedVoice,
   activeVoiceName,
   onSelectVoice,
@@ -87,6 +89,7 @@ export function VoiceChatPage({
         <LanguageMenu value={lang} onChange={onLangChange} direction="down" />
         <VoiceMenu
           voices={voices}
+          naturalVoices={naturalVoices}
           selectedVoice={selectedVoice}
           activeVoiceName={activeVoiceName}
           onSelect={onSelectVoice}
@@ -138,6 +141,9 @@ export function VoiceChatPage({
           still written to history; this screen just isn't where you read it. */}
       <div className="mb-4 flex min-h-[3.5rem] w-full max-w-xl items-start justify-center px-2">
         <motion.p
+          data-testid="voice-status"
+          // The call's real state, which the label hides behind an error message.
+          data-state={state}
           key={statusLabel}
           initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}

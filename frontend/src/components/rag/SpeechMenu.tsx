@@ -3,12 +3,14 @@ import { Check, ChevronDown, Volume2, VolumeX, Wifi, WifiOff } from "lucide-reac
 import { cn } from "@/lib/utils";
 import { LANGUAGES, findLang } from "@/lib/languages";
 import { agentsByVoiceName } from "@/lib/agents";
-import type { VoiceOption } from "@/hooks/useSpeech";
+import type { NaturalVoiceOption, VoiceOption } from "@/hooks/useSpeech";
+import { NaturalVoiceRows, naturalSelectionLabel } from "./NaturalVoiceRows";
 
 interface SpeechMenuProps {
   lang?: string;
   onLangChange?: (code: string) => void;
   voices: VoiceOption[];
+  naturalVoices?: NaturalVoiceOption[];
   selectedVoice: string | null;
   activeVoiceName: string | null;
   onSelectVoice: (name: string | null) => void;
@@ -29,6 +31,7 @@ export function SpeechMenu({
   lang,
   onLangChange,
   voices,
+  naturalVoices = [],
   selectedVoice,
   activeVoiceName,
   onSelectVoice,
@@ -57,7 +60,7 @@ export function SpeechMenu({
   }, [open]);
 
   const voiceLabel = selectedVoice
-    ? agents.get(selectedVoice)?.name ??
+    ? naturalSelectionLabel(selectedVoice) ?? agents.get(selectedVoice)?.name ??
       selectedVoice.replace(/^(Microsoft|Google)\s+/i, "").replace(/\s+(Online|Desktop).*$/i, "")
     : "Auto";
 
@@ -134,10 +137,11 @@ export function SpeechMenu({
             <SectionLabel>Reply voice</SectionLabel>
             <Row
               label="Auto (recommended)"
-              hint="Offline first"
+              hint={naturalVoices.length ? "Natural when ready" : "Offline first"}
               active={selectedVoice === null}
               onClick={() => onSelectVoice(null)}
             />
+            <NaturalVoiceRows voices={naturalVoices} selectedVoice={selectedVoice} onSelect={onSelectVoice} />
             {voices.length === 0 ? (
               <p className="px-3 py-3 text-xs text-muted-foreground">No voices detected.</p>
             ) : (

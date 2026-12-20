@@ -57,7 +57,10 @@ nexus/
 │   ├── package.json                      deps: react, react-router-dom, supabase-js, vad-web, framer-motion, gsap,
 │   │                                       lottie-react, three, react-markdown, radix, lucide; scripts dev/build/lint/test
 │   ├── package-lock.json                 locked dependency tree
-│   ├── vite.config.ts                    Vite + React plugin, @ alias, middleware serving /vad/*.mjs unmodified
+│   ├── vite.config.ts                    Vite + React plugin, @ alias, middleware serving /vad/*.mjs unmodified,
+│   │                                       ES-module workers (Piper)
+│   ├── playwright.config.ts              voice end-to-end: a recorded question as the browser's microphone
+│   ├── e2e/                              voice.spec.ts (heard, answered, interruptible, back to listening) + fixtures/
 │   ├── tailwind.config.ts                design tokens (HSL CSS vars), brand gradient, shadows, animations
 │   ├── postcss.config.js                 Tailwind + Autoprefixer
 │   ├── tsconfig.json                     strict; noUnusedLocals / noUnusedParameters; @/* path alias
@@ -131,8 +134,8 @@ nexus/
 │       │   │                               interruption truncation; conversation list synced with /conversations
 │       │   ├── useVoice.ts               ★ STT pipeline: getUserMedia + Silero VAD (v5) + Web Speech + Whisper via
 │       │   │                               /transcribe; loudness gate, content + prosody endpointing, barge-in
-│       │   ├── useSpeech.ts              ★ TTS: SpeechSynthesis with offline-first voice ranking, streamed sentence
-│       │   │                               chunks, hold/release for barge-in, speech-energy pulse
+│       │   ├── useSpeech.ts              ★ TTS: on-device Piper natural voice per sentence, system voice as fallback;
+│       │   │                               streamed chunks, prefetch, hold/release for barge-in, stuck-speaking watchdog
 │       │   ├── useDocuments.ts           list/upload/delete for the current identity; selection of documents to ground on
 │       │   ├── useAuth.ts                Supabase session mirrored into the API layer; Google, password, magic link, reset
 │       │   ├── useAccessGate.ts          decides whether an action may run; collects sign-in, then key, then replays it
@@ -148,6 +151,9 @@ nexus/
 │           ├── api.ts                    ★ streamChat (NDJSON parser), documents, transcribe, suggestions, models,
 │           │                               health/capabilities, conversations; types ChatEvent, Source, DocumentMeta; AccessError
 │           ├── models.ts                 model display names, tier grouping/search, remembered pick per provider
+│           ├── piperVoices.ts            which natural voice reads which language; engine choice; WAV loudness envelope
+│           ├── piper.worker.ts           Piper synthesis in a Web Worker (ONNX runtime shared with the VAD from /vad/)
+│           ├── piperClient.ts            main-thread handle on the worker: load, synthesize, download progress
 │           ├── config.ts                 typed Vite env (API URL, names, repo links, language, STT mode, TTS voice, debug)
 │           ├── supabase.ts               Supabase browser client, or null when unconfigured
 │           ├── apiKey.ts                 BYOK key in localStorage; provider detection by prefix; format check, masking

@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Wifi, WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { agentsByVoiceName } from "@/lib/agents";
-import type { VoiceOption } from "@/hooks/useSpeech";
+import type { NaturalVoiceOption, VoiceOption } from "@/hooks/useSpeech";
+import { NaturalVoiceRows, naturalSelectionLabel } from "./NaturalVoiceRows";
 
 interface VoiceMenuProps {
   voices: VoiceOption[];
+  /** On-device natural voices for the call's language. */
+  naturalVoices?: NaturalVoiceOption[];
   selectedVoice: string | null; // explicit choice, null = Auto
   activeVoiceName: string | null; // the voice actually in use
   onSelect: (name: string | null) => void;
@@ -16,7 +19,7 @@ interface VoiceMenuProps {
 
 /** Compact popover to switch the TTS voice. Offline (downloaded) voices are
  *  marked — they're the loud/fast ones that always work without network. */
-export function VoiceMenu({ voices, selectedVoice, activeVoiceName, onSelect, disabled, direction = "up" }: VoiceMenuProps) {
+export function VoiceMenu({ voices, naturalVoices = [], selectedVoice, activeVoiceName, onSelect, disabled, direction = "up" }: VoiceMenuProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   // The same persona names the agent cards use. Raw OS voice names ("Microsoft
@@ -39,7 +42,7 @@ export function VoiceMenu({ voices, selectedVoice, activeVoiceName, onSelect, di
   }, [open]);
 
   const label = selectedVoice
-    ? agents.get(selectedVoice)?.name ??
+    ? naturalSelectionLabel(selectedVoice) ?? agents.get(selectedVoice)?.name ??
       selectedVoice.replace(/^(Microsoft|Google)\s+/i, "").replace(/\s+(Online|Desktop).*$/i, "")
     : "Auto";
 
@@ -71,10 +74,18 @@ export function VoiceMenu({ voices, selectedVoice, activeVoiceName, onSelect, di
           <div className="max-h-64 overflow-y-auto py-1">
             <VoiceRow
               label="Auto (recommended)"
-              hint="Best available, offline first"
+              hint={naturalVoices.length ? "Natural voice when ready" : "Best available, offline first"}
               active={selectedVoice === null}
               onClick={() => {
                 onSelect(null);
+                setOpen(false);
+              }}
+            />
+            <NaturalVoiceRows
+              voices={naturalVoices}
+              selectedVoice={selectedVoice}
+              onSelect={(key) => {
+                onSelect(key);
                 setOpen(false);
               }}
             />

@@ -393,6 +393,12 @@ export interface UseVoiceReturn {
    * rather than appearing to have missed the pause.
    */
   holdingForSpeech: boolean;
+  /**
+   * True only while the voice detector hears the user speaking right now.
+   * `state` can't answer that in a live call: the mic stays open for the whole
+   * call, so it reads "listening" even through silence.
+   */
+  isUserSpeaking: () => boolean;
 }
 
 export function useVoice(opts: UseVoiceOptions): UseVoiceReturn {
@@ -1722,5 +1728,7 @@ export function useVoice(opts: UseVoiceOptions): UseVoiceReturn {
     return levelRef.current * (1 - since / LEVEL_DECAY_MS);
   }, []);
 
-  return { state, interim, start, cancel, stop, toggle, supported, getLevel, holdingForSpeech };
+  const isUserSpeaking = useCallback(() => vadSpeakingRef.current, []);
+
+  return { state, interim, start, cancel, stop, toggle, supported, getLevel, holdingForSpeech, isUserSpeaking };
 }

@@ -2,6 +2,25 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { config, debugLog } from "@/lib/config";
 import { openingClause } from "@/lib/speech-chunk";
 import { scriptLanguage } from "@/lib/script-lang";
+import { piper, type PiperState } from "@/lib/piperClient";
+import {
+  choosePiperVoice, parsePiperKey, piperKey, piperLabel, piperVoicesFor, voiceToPreload, wavEnvelope,
+} from "@/lib/piperVoices";
+
+/** A natural (Piper) voice option for the menus. */
+export interface NaturalVoiceOption {
+  /** The selection key, "piper:<voice id>". */
+  key: string;
+  label: string;
+  state: PiperState;
+  /** 0..1 while downloading. */
+  progress: number;
+}
+
+/** How long a reply may go quiet between sentences, with nothing playing,
+ *  before the watchdog decides the stream was abandoned. Tool rounds in a
+ *  voice turn happen before the first sentence, so this is generous. */
+const STREAM_STALL_MS = 20000;
 
 // Voice-name preference ordering — punchy first, soft fallbacks last.
 const FEMALE_HINTS: RegExp[] = [
@@ -196,6 +215,12 @@ export interface UseSpeechReturn {
   selectedVoice: string | null;
   selectVoice: (name: string | null) => void;
   supported: boolean;
+  /** On-device natural voices for the current language (empty if none). */
+  naturalVoices: NaturalVoiceOption[];
+  /** True when replies in the current language are read by a natural voice. */
+  naturalActive: boolean;
+  /** Start downloading the natural voice a call will use, ahead of time. */
+  preloadNatural: () => void;
 }
 
 export interface UseSpeechOptions {
@@ -228,6 +253,99 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
   // this is what prevents two utterances from overlapping.
   const speakTokenRef = useRef(0);
   const supported = typeof window !== "undefined" && "speechSynthesis" in window;
+
+  const selectedVoiceRef = useRef(selectedVoice);
+  selectedVoiceRef.current = selectedVoice;
+  const speakingRef = useRef(false);
+  useEffect(() => {
+    speakingRef.current = speaking;
+  }, [speaking]);
+
+  // ── Natural voice (Piper) playback ─────────────────────────────────────────
+  // Re-render when a voice finishes downloading, so the engine choice and the
+  // menus see it.
+  const [, setPiperTick] = useState(0);
+  useEffect(() => piper.subscribe(() => setPiperTick((t) => t + 1)), []);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  /** A Piper clip is loaded in the audio element (playing, or paused by hold). */
+  const piperPlayingRef = useRef(false);
+  /** Synthesis is in flight for the sentence that should be playing now. */
+  const piperWaitingRef = useRef(false);
+  /** Loudness of the playing clip, for the orb. */
+  const envelopeRef = useRef<Float32Array | null>(null);
+  /** Clips synthesized ahead of the sentence being spoken, by text. */
+  const prefetchRef = useRef(new Map<string, Promise<ArrayBuffer>>());
+  /** A clip that arrived while playback was held; release() plays it. */
+  const heldPlayRef = useRef<(() => void) | null>(null);
+  /** Which engine the current sentence is on; hold/release differ per engine. */
+  const chunkEngineRef = useRef<"system" | "piper">("system");
+  const lastPushAtRef = useRef(0);
+
+  const piperVoiceForText = useCallback(
+    (text: string): string | null =>
+      choosePiperVoice({
+        selected: selectedVoiceRef.current,
+        textLang: scriptLanguage(text, lang) ?? lang,
+        ready: piper.readyVoices(),
+        supported: piper.supported,
+      }),
+    [lang],
+  );
+
+  const stopAudio = useCallback(() => {
+    const a = audioRef.current;
+    if (a) {
+      a.onended = null;
+      a.onerror = null;
+      a.ontimeupdate = null;
+      a.pause();
+      a.removeAttribute("src");
+    }
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    audioUrlRef.current = null;
+    piperPlayingRef.current = false;
+    piperWaitingRef.current = false;
+    envelopeRef.current = null;
+    heldPlayRef.current = null;
+  }, []);
+
+  /** Play a Piper clip. `onFail` is the system-voice fallback: autoplay
+   *  refused, a decode error, anything that would otherwise be silence. */
+  const playWav = useCallback(
+    (wav: ArrayBuffer, token: number, handlers: {
+      onEnd: () => void;
+      onFail: () => void;
+      onProgress?: (fraction: number) => void;
+    }) => {
+      if (token !== speakTokenRef.current) return;
+      stopAudio();
+      envelopeRef.current = wavEnvelope(wav).envelope;
+      const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+      audioUrlRef.current = url;
+      const a = audioRef.current ?? (audioRef.current = new Audio());
+      a.src = url;
+      a.volume = volume;
+      const done = (ok: boolean) => {
+        if (token !== speakTokenRef.current) return;
+        piperPlayingRef.current = false;
+        envelopeRef.current = null;
+        if (audioUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          audioUrlRef.current = null;
+        }
+        (ok ? handlers.onEnd : handlers.onFail)();
+      };
+      a.onended = () => done(true);
+      a.onerror = () => done(false);
+      a.ontimeupdate = () => {
+        if (a.duration > 0) handlers.onProgress?.(a.currentTime / a.duration);
+      };
+      piperPlayingRef.current = true;
+      void a.play().catch(() => done(false));
+    },
+    [stopAudio, volume],
+  );
 
   // True only while WE paused playback on a suspected barge-in. Distinguishes an
   // intentional hold from Chrome's spontaneous pause so the watchdog below
@@ -297,6 +415,12 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
    * makes the motion read as *this* voice rather than a generic throb.
    */
   const getSpeechPulse = useCallback(() => {
+    // A natural voice has real audio: read its loudness at the playhead.
+    const a = audioRef.current;
+    if (piperPlayingRef.current && envelopeRef.current && a) {
+      if (a.paused) return 0;
+      return envelopeRef.current[Math.floor(a.currentTime * 50)] ?? 0;
+    }
     // Some engines never fire `onboundary` (several Windows SAPI voices among
     // them). Without this the orb would sit perfectly still through an entire
     // spoken reply, which looks broken rather than calm.
@@ -344,6 +468,43 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
       const s = window.speechSynthesis;
       if ((s.speaking || s.pending) && s.paused) s.resume();
     }, 5000);
+    return () => window.clearInterval(id);
+  }, [supported]);
+
+  // "Speaking" with nothing actually playing strands a call: the screen says
+  // Speaking…, the loop waits for the reply to end, and the user's turn never
+  // comes. A reply that failed mid-stream, or an engine that dropped its end
+  // event, both left it there. Check once a second; two quiet seconds in a row
+  // either resumes queued work or ends the speaking state.
+  useEffect(() => {
+    let quietTicks = 0;
+    const id = window.setInterval(() => {
+      if (!speakingRef.current || heldRef.current) {
+        quietTicks = 0;
+        return;
+      }
+      const s = supported ? window.speechSynthesis : null;
+      const systemBusy = !!s && (s.speaking || s.pending);
+      const a = audioRef.current;
+      const piperBusy = piperWaitingRef.current || (piperPlayingRef.current && !!a && !a.paused);
+      const awaitingText = streamActiveRef.current && Date.now() - lastPushAtRef.current < STREAM_STALL_MS;
+      if (systemBusy || piperBusy || awaitingText) {
+        quietTicks = 0;
+        return;
+      }
+      if (++quietTicks < 2) return;
+      quietTicks = 0;
+      if (streamQueueRef.current.length) {
+        debugLog("TTS watchdog: playback stalled with sentences queued; resuming");
+        streamPlayingRef.current = false;
+        playNextRef.current();
+        return;
+      }
+      debugLog("TTS watchdog: nothing playing; leaving the speaking state");
+      streamActiveRef.current = false;
+      streamPlayingRef.current = false;
+      setSpeaking(false);
+    }, 1000);
     return () => window.clearInterval(id);
   }, [supported]);
 
@@ -413,6 +574,9 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
     streamPlayingRef.current = false;
     streamPosRef.current = 0;
     heldRef.current = false;
+    stopAudio();
+    prefetchRef.current.clear();
+    chunkEngineRef.current = "system";
     resetPulse();
     setSpeaking(false);
     if (supported) {
@@ -425,7 +589,7 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
       // empty instead — resume() on an idle synth is a no-op.
       window.speechSynthesis.resume();
     }
-  }, [supported]);
+  }, [supported, stopAudio]);
 
   /**
    * Stop playback for a *suspected* barge-in without losing the answer.
@@ -442,7 +606,16 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
    * to resume from, so it still uses pause().
    */
   const hold = useCallback(() => {
-    if (!supported || heldRef.current) return;
+    if (heldRef.current) return;
+    // A natural voice pauses where it is, mid-word: an audio element stops
+    // at once and resumes from the same sample, so there is nothing to requeue.
+    if (chunkEngineRef.current === "piper" && (piperPlayingRef.current || piperWaitingRef.current)) {
+      heldRef.current = true;
+      audioRef.current?.pause();
+      debugLog("TTS: held natural voice (suspected barge-in)");
+      return;
+    }
+    if (!supported) return;
     const s = window.speechSynthesis;
     if (!streamPlayingRef.current && !s.speaking && !s.pending) return;
     heldRef.current = true;
@@ -463,7 +636,21 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
 
   /** Release a hold() — the false-interruption recovery path. */
   const release = useCallback(() => {
-    if (!supported || !heldRef.current) return;
+    if (!heldRef.current) return;
+    if (chunkEngineRef.current === "piper") {
+      heldRef.current = false;
+      const parked = heldPlayRef.current;
+      heldPlayRef.current = null;
+      const a = audioRef.current;
+      if (parked) parked();
+      else if (piperPlayingRef.current && a?.paused) void a.play().catch(() => {});
+      else if (piperWaitingRef.current) { /* plays when synthesis lands */ }
+      else if (streamQueueRef.current.length) playNextRef.current();
+      else if (!streamActiveRef.current) setSpeaking(false);
+      debugLog("TTS: released natural voice (false interruption)");
+      return;
+    }
+    if (!supported) return;
     heldRef.current = false;
     const s = window.speechSynthesis;
     if (s.paused) s.resume();
@@ -505,6 +692,8 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
       // no idle frame in between (which would prematurely re-arm the mic).
       setSpeaking(true);
       resetPulse();
+      stopAudio();
+      heldRef.current = false;
 
       // Fallback chain: resolved/selected voice first, then ranked alternatives —
       // but we only advance on a REAL onerror, never on a speculative timer
@@ -558,13 +747,41 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
         synth.speak(utter);
       };
 
-      // Always start from a clean queue so a previous reply can't overlap.
+      const startSystem = () => {
+        chunkEngineRef.current = "system";
+        // Always start from a clean queue so a previous reply can't overlap.
+        synth.cancel();
+        window.setTimeout(() => {
+          if (token === speakTokenRef.current) trySpeak(0);
+        }, 60);
+      };
+
+      const natural = piperVoiceForText(text);
+      if (!natural) {
+        startSystem();
+        return;
+      }
       synth.cancel();
-      window.setTimeout(() => {
-        if (token === speakTokenRef.current) trySpeak(0);
-      }, 60);
+      chunkEngineRef.current = "piper";
+      piperWaitingRef.current = true;
+      piper.synthesize(natural, text).then(
+        (wav) => {
+          piperWaitingRef.current = false;
+          if (token !== speakTokenRef.current) return;
+          const play = () => playWav(wav, token, {
+            onEnd: () => { if (token === speakTokenRef.current) setSpeaking(false); },
+            onFail: startSystem,
+          });
+          if (heldRef.current) heldPlayRef.current = play;
+          else play();
+        },
+        () => {
+          piperWaitingRef.current = false;
+          if (token === speakTokenRef.current) startSystem();
+        },
+      );
     },
-    [enabled, lang, pitch, preference, rate, supported, voice, volume],
+    [enabled, lang, pitch, preference, rate, supported, voice, volume, piperVoiceForText, playWav, stopAudio],
   );
 
   /** Speak a quick test phrase so the user can confirm audio is working. */
@@ -600,6 +817,23 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
    *  flag, so picking a voice always produces immediate, audible feedback. */
   const previewVoice = useCallback(
     (name: string, text = "Hi, I'm here. This is how I'll sound when I read your answers.") => {
+      const natural = parsePiperKey(name);
+      if (natural) {
+        // Not downloaded yet: start it; the menu shows progress, and the
+        // preview plays once the user picks it again with the voice ready.
+        if (!piper.readyVoices().has(natural)) {
+          piper.load(natural);
+          return;
+        }
+        const token = ++speakTokenRef.current;
+        if (supported) window.speechSynthesis.cancel();
+        chunkEngineRef.current = "piper";
+        void piper.synthesize(natural, text).then(
+          (wav) => playWav(wav, token, { onEnd: () => {}, onFail: () => {} }),
+          () => {},
+        );
+        return;
+      }
       if (!supported) return;
       const synth = window.speechSynthesis;
       const v = synth.getVoices().find((x) => x.name === name) ?? voice;
@@ -624,7 +858,7 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
         synth.speak(utter);
       }, 60);
     },
-    [supported, voice, rate, pitch],
+    [supported, voice, rate, pitch, playWav],
   );
 
   // Build an utterance with the currently-resolved voice/lang/rate — or, when
@@ -649,12 +883,23 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
 
   // Play the next queued sentence; chains via onend. Ref so it's always current.
   const playNextRef = useRef<() => void>(() => {});
+  /** Synthesize the next queued sentence while the current one plays, so the
+   *  gap between sentences is playback, not inference. One ahead is enough:
+   *  more is compute thrown away on every interruption. */
+  const prefetchNext = () => {
+    const n = streamQueueRef.current[0];
+    if (!n || prefetchRef.current.has(n)) return;
+    const v = piperVoiceForText(n);
+    if (!v) return;
+    const p = piper.synthesize(v, n);
+    p.catch(() => {}); // a failure is handled when the sentence's turn comes
+    prefetchRef.current.set(n, p);
+  };
+
   playNextRef.current = () => {
-    if (!supported) return;
     // Held for a suspected barge-in: sentences that stream in meanwhile queue
     // up behind the held remainder rather than talking over the user.
     if (heldRef.current) return;
-    const synth = window.speechSynthesis;
     const next = streamQueueRef.current.shift();
     if (next === undefined) {
       streamPlayingRef.current = false;
@@ -666,9 +911,65 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
       streamStartedAtRef.current = 0;
     }
     streamPlayingRef.current = true;
-    const utter = makeUtterance(next);
     currentChunkRef.current = next;
     spokenPartialRef.current = "";
+
+    const natural = piperVoiceForText(next);
+    if (natural) {
+      chunkEngineRef.current = "piper";
+      const token = speakTokenRef.current;
+      const pending = prefetchRef.current.get(next) ?? piper.synthesize(natural, next);
+      prefetchRef.current.delete(next);
+      prefetchNext();
+      piperWaitingRef.current = true;
+      // The natural voice couldn't play this sentence: say it with the system
+      // voice rather than skip it. Held meanwhile, it goes back on the queue.
+      const fallback = () => {
+        if (token !== speakTokenRef.current) return;
+        if (heldRef.current) {
+          streamQueueRef.current.unshift(next);
+          streamPlayingRef.current = false;
+          return;
+        }
+        speakChunkSystem(next);
+      };
+      pending.then(
+        (wav) => {
+          piperWaitingRef.current = false;
+          if (token !== speakTokenRef.current) return;
+          const play = () => playWav(wav, token, {
+            onEnd: () => {
+              spokenDoneRef.current.push(next); // whole sentence was heard
+              spokenPartialRef.current = "";
+              playNextRef.current();
+            },
+            onFail: fallback,
+            onProgress: (f) => {
+              spokenPartialRef.current = next.slice(0, Math.round(next.length * f));
+            },
+          });
+          if (heldRef.current) heldPlayRef.current = play;
+          else play();
+        },
+        () => {
+          piperWaitingRef.current = false;
+          fallback();
+        },
+      );
+      return;
+    }
+    speakChunkSystem(next);
+  };
+
+  /** One streamed sentence on the system voice, chaining to the next on end. */
+  const speakChunkSystem = (next: string) => {
+    if (!supported) {
+      playNextRef.current(); // no system voice either: skip, don't stall
+      return;
+    }
+    chunkEngineRef.current = "system";
+    const synth = window.speechSynthesis;
+    const utter = makeUtterance(next);
     // Fires per word/sentence boundary as audio plays, so charIndex is how much
     // of this chunk has actually reached the speaker.
     utter.onboundary = (e) => {
@@ -696,9 +997,12 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
 
   /** Begin a streamed reply — clears anything in flight and marks us speaking. */
   const streamReset = useCallback(() => {
-    if (!supported || !enabled) return;
+    if (!enabled || (!supported && !piper.supported)) return;
     speakTokenRef.current++;
-    window.speechSynthesis.cancel();
+    if (supported) window.speechSynthesis.cancel();
+    stopAudio();
+    prefetchRef.current.clear();
+    lastPushAtRef.current = Date.now();
     streamQueueRef.current = [];
     streamPosRef.current = 0;
     streamActiveRef.current = true;
@@ -708,12 +1012,13 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
     resetSpoken(); // a new reply starts with nothing heard yet
     resetPulse();
     setSpeaking(true);
-  }, [supported, enabled, resetSpoken]);
+  }, [supported, enabled, resetSpoken, stopAudio]);
 
   /** Feed the accumulated reply text so far; speaks any newly-complete sentences. */
   const streamPush = useCallback(
     (full: string) => {
-      if (!supported || !enabled || !streamActiveRef.current) return;
+      if (!enabled || !streamActiveRef.current) return;
+      lastPushAtRef.current = Date.now();
       const cleaned = cleanForSpeech(full);
       const rest = cleaned.slice(streamPosRef.current);
       // Sentence terminators across scripts: Latin, Devanagari danda, CJK, Arabic.
@@ -730,6 +1035,7 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
         streamPosRef.current += consumed;
         streamQueueRef.current.push(...out);
         if (!streamPlayingRef.current) playNextRef.current();
+        else prefetchNext();
         return;
       }
       // Nothing has been spoken yet and the reply's first sentence is still
@@ -746,13 +1052,13 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
         }
       }
     },
-    [supported, enabled],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enabled, piperVoiceForText],
   );
 
   /** Finish the stream — flush the trailing partial sentence and stop when drained. */
   const streamEnd = useCallback(
     (full: string) => {
-      if (!supported) return;
       streamActiveRef.current = false;
       if (enabled) {
         const tail = cleanForSpeech(full).slice(streamPosRef.current).trim();
@@ -763,18 +1069,35 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
         else setSpeaking(false);
       }
     },
-    [supported, enabled],
+    [enabled],
   );
 
   const selectVoice = useCallback((name: string | null) => {
     if (supported) window.speechSynthesis.cancel();
+    stopAudio();
     speakTokenRef.current++;
+    const natural = parsePiperKey(name);
+    if (natural) piper.load(natural);
     setSelectedVoice(name);
     if (typeof window !== "undefined") {
       if (name) localStorage.setItem(SELECTED_VOICE_KEY, name);
       else localStorage.removeItem(SELECTED_VOICE_KEY);
     }
-  }, [supported]);
+  }, [supported, stopAudio]);
+
+  const preloadNatural = useCallback(() => {
+    const id = voiceToPreload(selectedVoiceRef.current, lang);
+    if (id) piper.load(id);
+  }, [lang]);
+
+  const naturalVoices: NaturalVoiceOption[] = piper.supported
+    ? piperVoicesFor(lang).map((v) => {
+        const st = piper.status(v.id);
+        return { key: piperKey(v.id), label: piperLabel(v), state: st.state, progress: st.progress };
+      })
+    : [];
+  const naturalActive =
+    choosePiperVoice({ selected: selectedVoice, textLang: lang, ready: piper.readyVoices(), supported: piper.supported }) !== null;
 
   return {
     speak,
@@ -798,5 +1121,8 @@ export function useSpeech(opts: UseSpeechOptions = {}): UseSpeechReturn {
     selectedVoice,
     selectVoice,
     supported,
+    naturalVoices,
+    naturalActive,
+    preloadNatural,
   };
 }

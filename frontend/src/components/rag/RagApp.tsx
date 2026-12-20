@@ -75,6 +75,9 @@ const FALSE_INTERRUPTION_TIMEOUT_MS = 1200;
  *  transcript arrives to confirm the interruption — the stutter-then-cut that
  *  makes barge-in feel broken. */
 const ACOUSTIC_BARGE_IN_TIMEOUT_MS = 4000;
+/** No hold on suspected barge-in lasts longer than this, whatever the voice
+ *  pipeline reports: a reply paused forever is a call that has stopped. */
+const MAX_HOLD_MS = 8000;
 
 /**
  * What the assistant says the moment it starts a search during a live voice
@@ -295,6 +298,16 @@ export function RagApp() {
       }
       if (fromVoice && text.trim()) speech.speak(text);
     },
+    // A reply that failed after it began to be spoken. Ending the stream lets
+    // what already arrived finish and returns the call to listening; leaving
+    // it open is what used to strand the call on "Speaking…".
+    onAssistantError: (partial) => {
+      clearThinkingFiller();
+      if (streamingTtsRef.current) {
+        speech.streamEnd(partial);
+        streamingTtsRef.current = false;
+      }
+    },
     // A refusal the client failed to predict — an expired session, or flags
     // changed under us. Open the dialog that fixes it rather than leaving
     // "401 Sign in to continue" sitting in the transcript.
@@ -315,6 +328,8 @@ export function RagApp() {
    *  utterance. Read from a timer callback, so it has to be a ref — a captured
    *  `voice.state` would be whatever it was when the hold was armed. */
   const voiceBusyRef = useRef(false);
+  /** When the current hold began, so a hold can never outlive MAX_HOLD_MS. */
+  const holdStartedAtRef = useRef(0);
 
   const clearFalseInterruptTimer = (): void => {
     if (falseInterruptTimerRef.current !== null) {
@@ -333,7 +348,8 @@ export function RagApp() {
     // later, and commitInterrupt cuts it off again. The user hears the reply
     // stutter back to life and die, which reads as the assistant malfunctioning
     // rather than as being interrupted. So wait, and re-arm.
-    if (voiceBusyRef.current) {
+    const heldFor = Date.now() - holdStartedAtRef.current;
+    if (voiceBusyRef.current && heldFor < MAX_HOLD_MS) {
       falseInterruptTimerRef.current = window.setTimeout(
         recoverFalseInterruption,
         FALSE_INTERRUPTION_TIMEOUT_MS,
@@ -342,13 +358,16 @@ export function RagApp() {
       return;
     }
     speech.release();
-    debugLog("voice: false interruption — resumed playback");
+    debugLog(heldFor >= MAX_HOLD_MS
+      ? "voice: hold hit its limit — resumed playback"
+      : "voice: false interruption — resumed playback");
   };
 
   const holdAssistant = (timeoutMs: number = FALSE_INTERRUPTION_TIMEOUT_MS): boolean => {
     const wasBusy = chat.isStreaming || speech.speaking || streamingTtsRef.current;
     if (!wasBusy) return false;
     if (!speech.held()) {
+      holdStartedAtRef.current = Date.now();
       speech.hold();
       debugLog("voice: suspected barge-in — playback held pending confirmation");
     }
@@ -717,8 +736,13 @@ export function RagApp() {
     voice.state === "transcribing" || (chat.isStreaming && !lastAssistantHasText);
 
   // Kept current every render so the false-interruption timer reads live state.
+  // Not `voice.state === "listening"`: in a live call the mic is open the
+  // whole time, so that is always true, and a hold on a rejected barge-in
+  // (echo, noise) was extended forever. The call sat on "Speaking…" with
+  // nothing playing and nothing heard. Busy means the user is talking now,
+  // or a transcript is still on its way.
   voiceBusyRef.current =
-    voice.state === "listening" || voice.state === "transcribing" || voice.holdingForSpeech;
+    voice.isUserSpeaking() || voice.state === "transcribing" || voice.holdingForSpeech;
 
   const convState: VoiceVizState =
     speech.speaking
@@ -781,6 +805,9 @@ export function RagApp() {
 
   const enterVoiceChat = () => {
     speech.unlock();
+    // Fetch the natural voice now, so it is usually ready by the first reply.
+    // Until it is, replies use the system voice; nothing waits on the download.
+    speech.preloadNatural();
     // Same gesture that unlocks TTS warms the cue context, so the hang-up blip
     // isn't the call that first trips the autoplay policy.
     unlockCues();
@@ -943,6 +970,7 @@ export function RagApp() {
     voices: speech.voices,
     selectedVoice: speech.selectedVoice,
     onSelectVoice: speech.selectVoice,
+    naturalVoices: speech.naturalVoices,
     onAttachFiles: attachFiles,
     documents: docs.documents,
     onRemoveDoc: docs.remove,
@@ -1042,6 +1070,7 @@ export function RagApp() {
               onInterrupt={commitInterrupt}
               onEnd={endVoiceChat}
               voices={speech.voices}
+              naturalVoices={speech.naturalVoices}
               selectedVoice={speech.selectedVoice}
               activeVoiceName={speech.voiceName}
               onSelectVoice={speech.selectVoice}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import {
   AccessError,
   deleteConversation as deleteConversationRemote,
@@ -156,6 +156,12 @@ function persistConvos(ownerKey: string, list: StoredConversation[]): void {
 export function useChat(
   options: {
     onAssistantFinal?: (text: string, fromVoice: boolean) => void;
+    /**
+     * The reply failed after it started (a dropped connection, an upstream
+     * error), with whatever text had arrived. Without this a voice call was
+     * never told its spoken stream had ended and sat on "Speaking…" for good.
+     */
+    onAssistantError?: (partialText: string, fromVoice: boolean) => void;
     onAssistantDelta?: (fullText: string, fromVoice: boolean) => void;
     /**
      * The agent announced a tool call — fired BEFORE the tool runs, i.e. at the
@@ -193,7 +199,19 @@ export function useChat(
     [],
   );
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatTurn[]>([]);
+  const [messages, setMessagesState] = useState<ChatTurn[]>([]);
+  // A synchronous copy of the conversation, written by every update below.
+  // React may defer a functional update until its next render, and send()
+  // builds the request's history in the same tick as its own updates: read
+  // from inside a deferred updater, the history was still empty when the
+  // request was serialized, so every turn reached the model with no
+  // conversation_history at all, and an interrupted reply's cut never arrived.
+  const messagesRef = useRef<ChatTurn[]>([]);
+  const setMessages = useCallback((update: SetStateAction<ChatTurn[]>) => {
+    const next = typeof update === "function" ? update(messagesRef.current) : update;
+    messagesRef.current = next;
+    setMessagesState(next);
+  }, []);
   const [isStreaming, setIsStreaming] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -204,6 +222,8 @@ export function useChat(
   conversationsRef.current = conversations;
   const onFinalRef = useRef(options.onAssistantFinal);
   onFinalRef.current = options.onAssistantFinal;
+  const onErrorRef = useRef(options.onAssistantError);
+  onErrorRef.current = options.onAssistantError;
   const onDeltaRef = useRef(options.onAssistantDelta);
   onDeltaRef.current = options.onAssistantDelta;
   const onToolActivityRef = useRef(options.onToolActivity);
@@ -478,10 +498,11 @@ export function useChat(
     streamingRef.current = true;
     setIsStreaming(true);
 
+    // The history as of now, read synchronously (see messagesRef), excluding
+    // the pair just added for this turn.
     const history: ChatMessage[] = [];
-    setMessages((current) => {
-      // Snapshot history at this moment for the request (excluding the just-added pair).
-      for (const t of current.slice(-20, -2)) {
+    {
+      for (const t of messagesRef.current.slice(-20, -2)) {
         if (t.role !== "user" && t.role !== "assistant") continue;
         // An interrupted reply stays in, as only what the user actually heard
         // (truncateLastAssistant trimmed it) plus a marker saying where it was
@@ -494,8 +515,7 @@ export function useChat(
             : t.content;
         history.push({ role: t.role, content });
       }
-      return current;
-    });
+    }
 
     let acc = "";
     let finalSources: Source[] | undefined;
@@ -606,6 +626,7 @@ export function useChat(
         // handed up for the app to prompt on rather than left as dead text in
         // the transcript.
         if (e instanceof AccessError) onAccessErrorRef.current?.(e);
+        onErrorRef.current?.(acc, fromVoice);
         const msg = (e as Error).message || "Couldn't reach the server.";
         setMessages((m) =>
           m.map((t) => (t.id === assistantId ? { ...t, content: msg, status: "error" } : t)),

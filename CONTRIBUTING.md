@@ -17,6 +17,7 @@ gracefully and chat plus voice still work — enough to develop against.
 
 ```powershell
 cd frontend && npm test && npm run lint    # lint is tsc --noEmit, strict
+cd frontend && npm run test:e2e            # voice end to end (needs: npx playwright install chromium)
 python -m backend.stt_test
 python -m backend.identity_test
 python -m backend.credentials_test

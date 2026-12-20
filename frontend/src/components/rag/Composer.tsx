@@ -3,7 +3,7 @@ import { ArrowUp, AudioLines, Check, Lightbulb, Mic, Plus, Search, Square, X } f
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { VoiceState } from "@/hooks/useVoice";
-import type { VoiceOption } from "@/hooks/useSpeech";
+import type { NaturalVoiceOption, VoiceOption } from "@/hooks/useSpeech";
 import type { DocumentMeta, ModelList, SearchMode } from "@/lib/api";
 import { SpeechMenu } from "./SpeechMenu";
 import { DocMenu } from "./DocMenu";
@@ -32,6 +32,7 @@ interface ComposerProps {
   onTtsToggle: () => void;
   onTtsTest?: () => void;
   voices: VoiceOption[];
+  naturalVoices?: NaturalVoiceOption[];
   selectedVoice: string | null;
   onSelectVoice: (name: string | null) => void;
   onAttachFiles?: (files: FileList) => void;
@@ -166,6 +167,7 @@ export function Composer({
   onTtsToggle,
   onTtsTest,
   voices,
+  naturalVoices,
   selectedVoice,
   onSelectVoice,
   onAttachFiles,
@@ -400,6 +402,7 @@ export function Composer({
             lang={lang}
             onLangChange={onLangChange}
             voices={voices}
+            naturalVoices={naturalVoices}
             selectedVoice={selectedVoice}
             activeVoiceName={ttsVoiceName ?? null}
             onSelectVoice={onSelectVoice}
