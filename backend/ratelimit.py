@@ -51,6 +51,7 @@ UPLOAD = Limit("upload", config.RATE_LIMIT_UPLOAD_PER_MIN, "file uploads")
 TRANSCRIBE = Limit("transcribe", config.RATE_LIMIT_TRANSCRIBE_PER_MIN, "voice transcriptions")
 SUGGEST = Limit("suggest", config.RATE_LIMIT_SUGGEST_PER_MIN, "search suggestions")
 SYNC = Limit("sync", config.RATE_LIMIT_SYNC_PER_MIN, "conversation saves")
+MODELS = Limit("models", config.RATE_LIMIT_MODELS_PER_MIN, "model list refreshes")
 
 
 class Buckets:

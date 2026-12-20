@@ -217,7 +217,7 @@ the others by the next turn or so.
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Is the server up, and what's configured |
-| GET | `/models` | Which chat models the picker can offer |
+| GET | `/models` | Which chat models your key can use (asked of its provider), and which one Auto picks per mode |
 | GET | `/suggest` | Autocomplete suggestions under the hero search box |
 | POST | `/chat` | The main event: streams the answer as NDJSON (`tool` · `delta` · `sources` · `done`) |
 | POST | `/upload` | Ingest documents (parse → chunk → embed → store) |
@@ -244,6 +244,7 @@ the others by the next turn or so.
 | `credentials.py` | Handles user keys without ever keeping them |
 | `ratelimit.py` | Per-caller budgets on everything that spends; 429 + `Retry-After` when you're over |
 | `providers.py` | Which API a key belongs to, and what that provider can and can't do |
+| `model_catalog.py` | Which models a key can use right now; a retired model is swapped for the nearest live one |
 | `conversations.py` | Conversation sync storage |
 | `suggest.py` | Search suggestions |
 | `config.py` | Reads `.env`; every knob documented inline |

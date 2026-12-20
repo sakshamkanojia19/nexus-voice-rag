@@ -30,12 +30,17 @@ PROVIDER: str = os.getenv("PROVIDER", "openai").strip().lower()
 OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
 ANTHROPIC_API_KEY: str | None = os.getenv("ANTHROPIC_API_KEY")
 
-OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o")
+# OpenAI's current family (checked 2026-12-20 against its models and
+# deprecations pages): gpt-6-luna is the fast, cheap tier, gpt-6.1-terra the
+# middle, and -sol / -astra the flagships. All of them reason. Whatever is set
+# here, model_catalog.py swaps out a model the caller's key can no longer use
+# for the closest one it can, so a retirement degrades instead of failing.
+OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-6.1-terra")
 # Voice turns prioritize time-to-first-token while keeping function calling for
 # document/web tools. Text turns continue to use OPENAI_MODEL for full quality.
-VOICE_MODEL: str = os.getenv("VOICE_MODEL", "gpt-4.1-mini")
+VOICE_MODEL: str = os.getenv("VOICE_MODEL", "gpt-6-luna")
 # Trivial greetings do not need tools or heavier reasoning.
-QUICK_VOICE_MODEL: str = os.getenv("QUICK_VOICE_MODEL", "gpt-4.1-nano")
+QUICK_VOICE_MODEL: str = os.getenv("QUICK_VOICE_MODEL", "gpt-6-luna")
 VOICE_REASONING_EFFORT: str = os.getenv("VOICE_REASONING_EFFORT", "").strip()
 # Send a 1-token request to the voice models at startup so the first spoken turn
 # doesn't pay for DNS + the TLS handshake. Costs a fraction of a cent per boot;
@@ -48,24 +53,30 @@ WARM_MODELS_ON_START: bool = os.getenv("WARM_MODELS_ON_START", "true").lower() =
 #
 # Instant: no tools at all, one pass, smallest model. Answers from the model's
 # own knowledge, so it returns in well under a second and costs almost nothing.
-INSTANT_MODEL: str = os.getenv("INSTANT_MODEL", "gpt-4.1-nano")
+INSTANT_MODEL: str = os.getenv("INSTANT_MODEL", "gpt-6-luna")
 # Deep research: more tool rounds so the agent can search, read, and re-search.
 # This is a single wider agent pass, NOT the multi-agent pipeline — that needs a
 # real search API and a background job runner before it's worth building.
-DEEP_MODEL: str = os.getenv("DEEP_MODEL", OPENAI_MODEL)
+DEEP_MODEL: str = os.getenv("DEEP_MODEL", "").strip() or "gpt-6.2-sol"
 DEEP_MAX_ITERATIONS: int = int(os.getenv("DEEP_MAX_ITERATIONS", "8"))
 # Thinking mode. `reasoning_effort` is only accepted by reasoning models — the
-# chat models (gpt-4o, gpt-4.1-*) reject it — so toggling Thinking on a chat
-# model swaps to this one. Override only with another reasoning model.
-THINKING_MODEL: str = os.getenv("THINKING_MODEL", "o4-mini")
+# older chat models (gpt-4o, gpt-4.1-*) reject it — so toggling Thinking on a
+# chat model swaps to this one. Override only with another reasoning model.
+THINKING_MODEL: str = os.getenv("THINKING_MODEL", "gpt-6.2-sol")
 THINKING_EFFORT: str = os.getenv("THINKING_EFFORT", "medium")
 
 # Models the client is allowed to ask for by id. A client-supplied model string
-# is spend someone else authorises, so it is matched against this list and
+# is spend someone else authorises, so it is matched against an allowlist and
 # ignored when absent — never forwarded to the API as-is.
+#
+# The allowlist is normally the provider's own answer to "which models can this
+# key use?" (GET /models, cached ten minutes per key; see model_catalog.py), so
+# a new model appears in the picker without a deploy and a retired one leaves
+# it. CHAT_MODELS is the fallback for when that listing is off or fails.
+LIVE_MODEL_LIST: bool = _bool(os.getenv("LIVE_MODEL_LIST"), True)
 CHAT_MODELS: list[str] = [
     m.strip() for m in os.getenv(
-        "CHAT_MODELS", "gpt-4o,gpt-4o-mini,gpt-4.1,gpt-4.1-mini,gpt-4.1-nano,o4-mini",
+        "CHAT_MODELS", "gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna",
     ).split(",") if m.strip()
 ]
 
@@ -240,7 +251,7 @@ WEB_SEARCH_ENABLED: bool = _bool(os.getenv("WEB_SEARCH_ENABLED"), True)
 WEB_SEARCH_PROVIDER: str = os.getenv("WEB_SEARCH_PROVIDER", "auto").strip().lower()
 # Model used for the hosted-search call. Must be one that supports the
 # web_search tool; the mini tier is enough since it only relays results.
-WEB_SEARCH_MODEL: str = os.getenv("WEB_SEARCH_MODEL", "gpt-4o-mini")
+WEB_SEARCH_MODEL: str = os.getenv("WEB_SEARCH_MODEL", "gpt-6-luna")
 # Groq's hosted search: gpt-oss with the built-in `browser_search` tool, paid by
 # the caller's own Groq key (Groq bills it per search). OFF by default: it is a
 # third gpt-oss call per search turn, with page content inside it, and Groq's
@@ -276,6 +287,9 @@ RATE_LIMIT_UPLOAD_PER_MIN: int = int(os.getenv("RATE_LIMIT_UPLOAD_PER_MIN", "20"
 RATE_LIMIT_TRANSCRIBE_PER_MIN: int = int(os.getenv("RATE_LIMIT_TRANSCRIBE_PER_MIN", "60"))
 RATE_LIMIT_SUGGEST_PER_MIN: int = int(os.getenv("RATE_LIMIT_SUGGEST_PER_MIN", "120"))
 RATE_LIMIT_SYNC_PER_MIN: int = int(os.getenv("RATE_LIMIT_SYNC_PER_MIN", "60"))
+# The model picker's list. Spends nothing, but a cache miss asks the provider,
+# so it is bounded like everything else that makes an upstream call.
+RATE_LIMIT_MODELS_PER_MIN: int = int(os.getenv("RATE_LIMIT_MODELS_PER_MIN", "30"))
 # How many proxies in front of this server append to X-Forwarded-For. 0 means
 # none: the TCP peer is the client. Behind a single reverse proxy that appends
 # the address it saw (a typical nginx) set 1; for a managed load balancer,

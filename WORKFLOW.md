@@ -462,7 +462,8 @@ server  [conversations.py]
 ```
 BROWSER
    key saved in localStorage (prefix-validated) ──▶ header  X-Provider-Key: <key>  on every request
-   [ModelMenu] refetches GET /models whenever the saved key's provider changes
+   [ModelMenu] refetches GET /models when the saved key's provider changes or access becomes ready;
+               the server answers with what that key can use (model_catalog.py)
 
 SERVER  credentials.get_credentials
    header present and ALLOW_USER_API_KEYS

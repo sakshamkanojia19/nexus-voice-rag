@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { VoiceState } from "@/hooks/useVoice";
 import type { VoiceOption } from "@/hooks/useSpeech";
-import type { DocumentMeta, SearchMode } from "@/lib/api";
+import type { DocumentMeta, ModelList, SearchMode } from "@/lib/api";
 import { SpeechMenu } from "./SpeechMenu";
 import { DocMenu } from "./DocMenu";
 import { SearchModes } from "./SearchModes";
@@ -52,8 +52,8 @@ interface ComposerProps {
   onModeChange: (mode: SearchMode) => void;
   thinking: boolean;
   onThinkingChange: (on: boolean) => void;
-  /** Available model ids from the server allowlist; empty hides the picker. */
-  models: string[];
+  /** What the paying key can use, from /models; null or empty hides the picker. */
+  modelList: ModelList | null;
   model: string | null;
   onModelChange: (model: string | null) => void;
 }
@@ -183,7 +183,7 @@ export function Composer({
   onModeChange,
   thinking,
   onThinkingChange,
-  models,
+  modelList,
   model,
   onModelChange,
 }: ComposerProps) {
@@ -382,15 +382,19 @@ export function Composer({
             <Lightbulb />
           </Button>
 
-          {isHero ? (
-            <ModelMenu
-              models={models}
-              value={model}
-              onChange={onModelChange}
-              disabled={thinking}
-              disabledHint="Thinking Mode picks a reasoning model"
-            />
-          ) : null}
+          {/* In both layouts: the model is as much a per-message choice in a
+              conversation as on the start screen. Instant always runs the
+              fastest model, so there it stays visible but inert. */}
+          <ModelMenu
+            list={modelList}
+            value={model}
+            onChange={onModelChange}
+            mode={mode}
+            thinking={thinking}
+            disabled={mode === "instant"}
+            disabledHint="Instant Search always uses the fastest model"
+            compact={!isHero}
+          />
 
           <SpeechMenu
             lang={lang}

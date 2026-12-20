@@ -141,7 +141,8 @@ def transcribe_model(p: Provider) -> str | None:
 # ── Reasoning parameters ────────────────────────────────────────────────────
 # Each vendor splits its models differently, and sending a parameter a model
 # does not take is a hard 400 — so these are per provider, decided by model id.
-_OPENAI_REASONING_PREFIXES = ("o1", "o3", "o4", "gpt-5")
+#: Every GPT-6 model reasons; sending one `temperature` is a 400.
+_OPENAI_REASONING_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
 
 
 def is_reasoning_model(p: Provider, model: str) -> bool:
@@ -179,5 +180,10 @@ def sampling_options(p: Provider, model: str, effort: str | None) -> dict[str, A
         # gpt-oss is the only production family, so it serves voice too: keep
         # unrequested effort low. Thinking mode passes its own.
         return {"reasoning_effort": effort or "low"}
-    # OpenAI's o-series / gpt-5 take low | medium | high.
-    return {"reasoning_effort": effort or "medium"}
+    # OpenAI's o-series and GPT-5/6 take low | medium | high. Unrequested is
+    # an ordinary or spoken turn, so "low", as for the other vendors: now
+    # that every current OpenAI model reasons, the vendor default of "medium"
+    # would put seconds of thinking in front of each voice reply. "low" is
+    # also the one level every current model accepts (some reject "none" or
+    # "minimal"). Thinking Mode passes its own effort.
+    return {"reasoning_effort": effort or "low"}

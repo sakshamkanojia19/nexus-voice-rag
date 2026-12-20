@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import { AlertCircle, Check, Copy, Square, Volume2 } from "lucide-react";
 import { NexusMark } from "@/components/brand/NexusLogo";
 import { cn } from "@/lib/utils";
+import { modelLabel, PROVIDER_NAMES } from "@/lib/models";
 import type { ChatTurn } from "@/hooks/useChat";
 import type { Source } from "@/lib/api";
 import { useSmoothText } from "@/hooks/useSmoothText";
@@ -165,14 +166,11 @@ function Markdown({ text, sources, streaming }: { text: string; sources?: Source
 }
 
 // ── Which model answered ─────────────────────────────────────────────────────
-const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", xai: "Grok", groq: "Groq" };
-
-/** "openai/gpt-oss-20b" on Groq → "gpt-oss-20b · Groq". The vendor prefix is
- *  Groq's namespacing, not information; the provider is what the user chose. */
-function modelLabel(model: string, provider?: string): string {
-  const name = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+/** "openai/gpt-oss-20b" on Groq → "GPT-OSS 20B · Groq": the same name the
+ *  model picker shows. The raw id stays in the tooltip. */
+function answeredBy(model: string, provider?: string): string {
   const via = provider ? PROVIDER_NAMES[provider] : undefined;
-  return via && via !== "OpenAI" ? `${name} · ${via}` : name;
+  return via && via !== "OpenAI" ? `${modelLabel(model)} · ${via}` : modelLabel(model);
 }
 
 // ── Message actions ──────────────────────────────────────────────────────────
@@ -298,7 +296,7 @@ export const MessageItem = memo(function MessageItem({
               title={`Answered by ${turn.model}${turn.provider ? ` via ${PROVIDER_NAMES[turn.provider] ?? turn.provider}` : ""}`}
             >
               <NexusMark className="size-3 shrink-0 text-muted-foreground/60" />
-              <span>{modelLabel(turn.model, turn.provider)}</span>
+              <span>{answeredBy(turn.model, turn.provider)}</span>
             </span>
           ) : null}
         </div>

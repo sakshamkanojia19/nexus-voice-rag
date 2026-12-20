@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
  
-from . import agent, config, conversations, identity, providers, ratelimit, stt, suggest as suggest_api
+from . import agent, config, conversations, identity, model_catalog, providers, ratelimit, stt, suggest as suggest_api
 from .auth import Principal, get_principal, principal_for_ws, probe_supabase, require_principal
 from .credentials import (
     Credentials,
@@ -190,22 +190,26 @@ def _upstream_error(e: Exception, provider: providers.Provider) -> str:
         body = getattr(e, "body", None)
         detail = body.get("message") if isinstance(body, dict) else None
         suffix = f" ({redact(str(detail))})" if detail else ""
+        # The picker only offers what the key could use when it was listed, so
+        # this is a model retired since: choosing another one fixes it now.
         return (
-            f"{name} doesn't recognise the model this request asked for{suffix}. Its model "
-            "names may have changed; the server's model settings need updating."
+            f"{name} doesn't recognise the model this request asked for{suffix}. It has "
+            "probably been retired. Pick another model from the model menu, or Auto."
         )
     return redact(str(e))
 
 
 def _agent_profile(
     req: ChatRequest, provider: providers.Provider, quick_voice: bool = False,
+    models: providers.Models | None = None,
 ) -> dict:
     """Model + budget for this turn on `provider`, resolved from the search mode.
 
-    Voice keeps its own latency-tuned profile and ignores the composer chips —
-    a spoken turn has no UI to pick them from.
+    `models` is what the paying key can use (model_catalog.for_key); without
+    it, the configured models. Voice keeps its own latency-tuned profile and
+    ignores the composer chips — a spoken turn has no UI to pick them from.
     """
-    models = providers.models(provider)
+    models = models or providers.models(provider)
     if req.from_voice:
         profile = {"model": models.quick_voice if quick_voice else models.voice}
         # A spoken exchange cannot absorb five tool rounds of dead air the way a
@@ -334,17 +338,37 @@ async def suggest(
 
 
 @app.get("/models")
-async def models(request: Request, _: Principal = Depends(get_principal)) -> dict:
-    """The picker's options for the provider this caller's key belongs to.
-    Served rather than hardcoded in the client so that editing the allowlist in
-    .env is enough to change what users can select."""
-    provider = requested_provider(request)
-    available = providers.models(provider)
+async def models(
+    request: Request,
+    principal: Principal = Depends(ratelimit.limited(ratelimit.MODELS, get_principal)),
+) -> dict:
+    """The picker's options: the chat models the key that would pay for this
+    caller's turns can actually use, asked of its provider (model_catalog.py),
+    plus which model Auto runs in each mode.
+
+    A caller whose key would be refused still gets the provider's configured
+    list, so the picker can render before they sign in or add a key; it
+    authorises nothing, and the turn that tries to spend is checked in full.
+    """
+    try:
+        creds = get_credentials(request, principal)
+        provider, api_key = creds.provider, creds.api_key
+    except HTTPException:
+        provider, api_key = requested_provider(request), None
+    available, live = await model_catalog.for_key(provider, api_key)
+    infos = live or [model_catalog.describe(provider, m) for m in available.chat]
     return {
         "provider": provider.id,
+        # Ids alone, for clients older than `options`.
         "models": available.chat,
+        "options": [m.as_dict() for m in infos],
+        # "live": asked of the provider for this key just now (or in the last
+        # ten minutes). "config": the server's fallback list.
+        "source": "live" if live else "config",
         "default": available.default,
         "thinking_model": available.thinking,
+        # What Auto resolves to, so the picker can name it.
+        "auto": {"instant": available.instant, "web": available.default, "deep": available.deep},
     }
 
 
@@ -380,8 +404,9 @@ async def chat(
     messages, system_prompt = await _prepare(req, owner, quick_voice)
     sources: list[dict] = []
     tools = _tools_for(req, owner, sources, quick_voice, creds)
+    available, _ = await model_catalog.for_key(creds.provider, api_key)
     profile = {
-        **_agent_profile(req, creds.provider, quick_voice),
+        **_agent_profile(req, creds.provider, quick_voice, available),
         "api_key": api_key,
         "provider": creds.provider,
     }
@@ -626,7 +651,8 @@ async def ws(websocket: WebSocket) -> None:
             messages, system_prompt = await _prepare(req, owner, quick_voice)
             sources: list[dict] = []
             tools = _tools_for(req, owner, sources, quick_voice, ws_creds)
-            ws_profile = _agent_profile(req, ws_provider, quick_voice)
+            ws_models, _ = await model_catalog.for_key(ws_provider, ws_key)
+            ws_profile = _agent_profile(req, ws_provider, quick_voice, ws_models)
             await websocket.send_json({"type": "start"})
             await websocket.send_json({"type": "meta", "model": ws_profile["model"], "provider": ws_provider.id})
             try:

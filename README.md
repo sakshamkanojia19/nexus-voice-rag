@@ -92,6 +92,7 @@ Nexus is built the other way around:
 - **BYOK** — users bring their own OpenAI, xAI (Grok) or Groq key, routed by its prefix: per-request, never stored, never logged, redacted from errors, and never sent to any provider but its own
 - `REQUIRE_USER_API_KEY=true` → **your key is never spent on strangers** — chat, transcription *and* document embedding all bill the caller
 - **Per-caller rate limits** on every route that spends: counted per account when signed in, per IP when anonymous, so clearing cookies doesn't reset the budget. Over the limit is a 429 with `Retry-After`
+- **Always-current model picker**: the list comes from your own key's provider (`GET /models`), grouped Fast / Balanced / Most capable, with shutdown dates on retiring models. When a provider retires a model, Nexus switches to the closest one your key can use, so nothing breaks
 - Conversations sync across devices, local-first
 - Everything degrades gracefully — vector DB down? Chat and voice keep working
 
@@ -256,8 +257,9 @@ The knobs that matter (every setting is documented inline in [backend/config.py]
 | `PROVIDER` | `openai` | Which provider the server's own key is for: `openai` · `xai` · `groq`. User keys are routed by prefix |
 | `OPENAI_API_KEY` / `XAI_API_KEY` / `GROQ_API_KEY` | — | Server key for `PROVIDER`. Optional when `REQUIRE_USER_API_KEY=true` |
 | `QDRANT_URL` / `QDRANT_API_KEY` | — | Vector store (document search degrades gracefully without it) |
-| `OPENAI_MODEL` | `gpt-4o` | Default chat/agent model |
-| `VOICE_MODEL` / `QUICK_VOICE_MODEL` | `gpt-4.1-mini` / `-nano` | Latency-tuned voice tiers |
+| `OPENAI_MODEL` | `gpt-6.1-terra` | Default chat/agent model |
+| `VOICE_MODEL` / `QUICK_VOICE_MODEL` | `gpt-6-luna` / `gpt-6-luna` | Latency-tuned voice tiers |
+| `LIVE_MODEL_LIST` | `true` | Picker lists what the caller's key can use; retired models are swapped for the nearest live one |
 | `XAI_*` / `GROQ_*` models | see `.env.example` | The same roles for Grok and Groq users |
 | `STT_BACKEND` | `local` | `local` (faster-whisper, free) or `openai` (hosted Whisper on the user's OpenAI or Groq key) |
 | `LOCAL_WHISPER_MODEL` | `auto` | `auto` → `large-v3-turbo` on GPU, `base` on CPU |
@@ -331,6 +333,7 @@ python -m backend.auth_test
 python -m backend.conversations_test
 python -m backend.web_search_test   # 13 checks
 python -m backend.ratelimit_test    # 28 checks
+python -m backend.model_catalog_test
 ```
 
 ---

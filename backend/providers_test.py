@@ -105,7 +105,9 @@ def test_cache_is_partitioned_by_provider() -> None:
 def test_sampling_options_match_what_each_model_accepts() -> None:
     so = providers.sampling_options
     assert so(OPENAI, "gpt-4o", "high") == {"temperature": 0.5}
-    assert so(OPENAI, "o4-mini", None) == {"reasoning_effort": "medium"}
+    assert so(OPENAI, "o4-mini", None) == {"reasoning_effort": "low"}, "an ordinary turn should stay fast"
+    assert so(OPENAI, "gpt-6-luna", None) == {"reasoning_effort": "low"}, "GPT-6 reasons: no temperature"
+    assert so(OPENAI, "gpt-6.2-sol", "medium") == {"reasoning_effort": "medium"}
     assert so(XAI, "grok-4.20-0309-non-reasoning", "high") == {"temperature": 0.5}
     assert so(XAI, "grok-4.7", None) == {"reasoning_effort": "low"}, "an ordinary turn should stay fast"
     assert so(XAI, "grok-4.7", "medium") == {"reasoning_effort": "medium"}
@@ -118,7 +120,7 @@ def test_sampling_options_match_what_each_model_accepts() -> None:
 
 def test_every_default_model_is_on_its_own_allowlist() -> None:
     """A role's default the picker can't offer is a sign the two lists drifted."""
-    for p in (XAI, GROQ):
+    for p in (OPENAI, XAI, GROQ):
         m = providers.models(p)
         for role in ("default", "voice", "quick_voice", "instant", "deep", "thinking"):
             assert getattr(m, role) in m.chat, f"{p.id}.{role}={getattr(m, role)!r} not in its chat list"

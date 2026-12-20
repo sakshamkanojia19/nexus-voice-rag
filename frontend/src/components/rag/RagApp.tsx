@@ -16,7 +16,8 @@ import { useSpeech } from "@/hooks/useSpeech";
 import { prefetchVoiceAssets, useVoice } from "@/hooks/useVoice";
 import { config, debugLog } from "@/lib/config";
 import { loadLang, replyLanguageName, saveLang } from "@/lib/languages";
-import { listModels, type SearchMode } from "@/lib/api";
+import { listModels, type ModelList, type SearchMode } from "@/lib/api";
+import { loadModelChoice, optionsFromIds, saveModelChoice } from "@/lib/models";
 import { loadSearchMode, saveSearchMode } from "@/lib/searchModes";
 import type { VoiceAgent } from "@/lib/agents";
 import { Sidebar } from "./Sidebar";
@@ -151,7 +152,8 @@ export function RagApp() {
   const [searchMode, setSearchMode] = useState<SearchMode>(loadSearchMode);
   const [thinking, setThinking] = useState(false);
   const [model, setModel] = useState<string | null>(null);
-  const [models, setModels] = useState<string[]>([]);
+  // Null until /models answers; the picker renders nothing until then.
+  const [modelList, setModelList] = useState<ModelList | null>(null);
   // True while we're streaming a reply into the live-voice TTS queue.
   const streamingTtsRef = useRef(false);
   // Prevent a final network chunk from restarting TTS after the user barges in.
@@ -535,24 +537,32 @@ export function RagApp() {
     if (dropped) debugLog(`purged ${dropped} unscoped conversation bucket(s)`);
   }, []);
 
-  // The picker's options come from the server's allowlist for whichever
-  // provider the saved key belongs to, so they are refetched when that changes.
-  // A pick from the previous provider's list would only be ignored server-side,
-  // so it is dropped back to Auto. A failure here just leaves the list empty,
-  // which hides the picker and falls back to Auto.
+  // The picker's options are the models the paying key can actually use, as
+  // its provider reports them, so they are refetched when the key's provider
+  // changes and again once sign-in and a key make the live list available.
+  // A pick the new list lacks would only be ignored server-side, so it drops
+  // back to Auto. A failure leaves the list empty, which hides the picker.
   const keyProvider = access.keyProvider;
+  const accessReady = access.ready;
   useEffect(() => {
     let cancelled = false;
     void listModels()
       .then((r) => {
         if (cancelled) return;
-        const next = r.models ?? [];
-        setModels(next);
-        setModel((current) => (current && next.includes(current) ? current : null));
+        const ids = r.models ?? [];
+        setModelList({ ...r, options: r.options ?? optionsFromIds(ids) });
+        setModel((current) =>
+          current && ids.includes(current) ? current : loadModelChoice(r.provider, ids));
       })
       .catch((e) => debugLog("model list unavailable", e));
     return () => { cancelled = true; };
-  }, [keyProvider]);
+  }, [keyProvider, accessReady]);
+
+  // A pick is remembered per provider, so it survives a reload; Auto forgets it.
+  const chooseModel = (next: string | null) => {
+    setModel(next);
+    saveModelChoice(modelList?.provider, next);
+  };
 
   const changeSearchMode = (next: SearchMode) => {
     setSearchMode(next);
@@ -563,6 +573,9 @@ export function RagApp() {
     if (next === "instant") {
       setThinking(false);
       setModel(null);
+    } else if (model === null && modelList) {
+      // Leaving Instant: bring back the model the user had chosen.
+      setModel(loadModelChoice(modelList.provider, modelList.models));
     }
   };
 
@@ -942,9 +955,9 @@ export function RagApp() {
     onModeChange: changeSearchMode,
     thinking,
     onThinkingChange: setThinking,
-    models,
+    modelList,
     model,
-    onModelChange: setModel,
+    onModelChange: chooseModel,
   };
 
   return (

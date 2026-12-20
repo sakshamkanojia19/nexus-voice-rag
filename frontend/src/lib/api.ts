@@ -1,5 +1,6 @@
 import { config } from "./config";
 import { loadApiKey } from "./apiKey";
+import type { ModelOption } from "./models";
 
 /**
  * The access token for the signed-in user, if any. Set by the auth layer rather
@@ -274,12 +275,26 @@ export async function fetchSuggestions(
   return data.suggestions ?? [];
 }
 
+export interface ModelList {
+  provider?: string;
+  /** Ids alone; every server version sends these. */
+  models: string[];
+  /** Ids with tier, reasoning and retirement. Absent from older servers. */
+  options?: ModelOption[];
+  /** "live": what your key can use, asked of the provider. "config": the
+   *  server's fallback list (no usable key yet, or the listing failed). */
+  source?: "live" | "config";
+  default: string;
+  /** Which model Auto runs in each search mode. */
+  auto?: Partial<Record<SearchMode, string>>;
+}
+
 /** The picker's options, served by the backend so its allowlist is the single
  *  source of truth. Falls back to an empty list, which hides the picker. */
-export async function listModels(): Promise<{ models: string[]; default: string; provider?: string }> {
+export async function listModels(): Promise<ModelList> {
   const res = await fetch(`${config.apiUrl}/models`, authInit());
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as { models: string[]; default: string; provider?: string };
+  return (await res.json()) as ModelList;
 }
 
 /** What this deployment expects of the caller. Lets the UI prompt for a key or

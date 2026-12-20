@@ -21,6 +21,8 @@ nexus/
 │   │                                       redacts it from logs/errors, never persists or caches it; signed-in callers only
 │   ├── auth.py                           ★ request identity: verifies Supabase JWTs (JWKS) or issues an httpOnly
 │   │                                       anonymous cookie → Principal.owner_key; identity never read from the body
+│   ├── model_catalog.py                  which models a key can use, from its provider's GET /models (cached 10 min per key
+│   │                                       digest, never the key); filters to chat models, tiers them, swaps out retired role models
 │   ├── ratelimit.py                      per-caller token buckets on the spending routes: account when signed in, IP when
 │   │                                       anonymous (cookies are free to discard); 429 + Retry-After; trusted-proxy XFF
 │   ├── conversations.py                  conversation history in Supabase Postgres via PostgREST (list/get/upsert/delete),
@@ -45,7 +47,8 @@ nexus/
 │   │                                       providers_test (key → own provider only) · conversations_test (owner isolation,
 │   │                                       no hard Supabase dependency) · stt_test (fallback ladder, hallucination filter) ·
 │   │                                       identity_test (identity fast path) · web_search_test (relevance guard) ·
-│   │                                       ratelimit_test (budgets hold against cookie-clearing, forged XFF, the socket)
+│   │                                       ratelimit_test (budgets hold against cookie-clearing, forged XFF, the socket) ·
+│   │                                       model_catalog_test (retired models degrade, keys stay with their provider)
 │   ├── .env.example                      documented settings template
 │   └── .env                              (gitignored, copy from .env.example)
 │
@@ -108,7 +111,7 @@ nexus/
 │       │   │   ├── SearchSuggestions.tsx autocomplete dropdown that emphasises the completion
 │       │   │   ├── DocMenu.tsx           composer "Docs" chip: add, remove and select documents to ground on
 │       │   │   ├── DocumentsPage.tsx     full documents view: upload, status, delete
-│       │   │   ├── ModelMenu.tsx         model picker over the server's allowlist
+│       │   │   ├── ModelMenu.tsx         model picker: live list grouped by tier, search, keyboard, retiring badges
 │       │   │   ├── SpeechMenu.tsx        language, reply voice and mute behind one trigger
 │       │   │   ├── LanguageMenu.tsx      conversation-language picker (what Nexus listens for and replies in)
 │       │   │   ├── VoiceMenu.tsx         TTS voice popover with persona names, offline voices marked
@@ -144,6 +147,7 @@ nexus/
 │       └── lib/
 │           ├── api.ts                    ★ streamChat (NDJSON parser), documents, transcribe, suggestions, models,
 │           │                               health/capabilities, conversations; types ChatEvent, Source, DocumentMeta; AccessError
+│           ├── models.ts                 model display names, tier grouping/search, remembered pick per provider
 │           ├── config.ts                 typed Vite env (API URL, names, repo links, language, STT mode, TTS voice, debug)
 │           ├── supabase.ts               Supabase browser client, or null when unconfigured
 │           ├── apiKey.ts                 BYOK key in localStorage; provider detection by prefix; format check, masking
@@ -197,7 +201,7 @@ nexus/
 - **User keys are request-scoped.** Never persisted, logged (use `credentials.redact()`), or placed in the shared model-client cache in `agent.py`; accepted only from a signed-in account.
 - **Ownership comes from the verified principal** (`auth.Principal.owner_key`), never from the request body. Documents persist in Qdrant scoped per account; conversations are keyed `(owner_key, id)` in Supabase.
 - **A new spending route gets a rate limit.** Depend on `ratelimit.limited(<group>)` instead of `require_principal`; it resolves the principal first, so sign-in errors still win over 429s.
-- **Durable state lives in Qdrant and Postgres only.** In-process caches (model clients, per-key vector stores, document names) must be safe to lose or to diverge between instances — bounded, and expiring where another instance can change the truth.
+- **Durable state lives in Qdrant and Postgres only.** In-process caches (model clients, per-key vector stores, document names, per-key model lists) must be safe to lose or to diverge between instances — bounded, and expiring where another instance can change the truth.
 - **Conversation sync never blocks chat.** `conversations.py` logs and returns empty/False on failure; the client keeps its local cache.
 - **Voice decision logic stays pure** in `lib/` (endpointing, prosody, voice-gate, echo, accessGate) with a matching `*.test.mjs`; hooks hold the state.
 - Frontend is **strict TS with `noUnusedLocals` / `noUnusedParameters`** — keep imports and params clean (`npm run lint`).
@@ -211,5 +215,5 @@ cd frontend && npm run dev                                 # frontend → http:/
 cd frontend && npm test && npm run lint
 python -m backend.auth_test                                # likewise: credentials_test, providers_test,
                                                            # conversations_test, stt_test, identity_test, web_search_test,
-                                                           # ratelimit_test
+                                                           # ratelimit_test, model_catalog_test
 ```
