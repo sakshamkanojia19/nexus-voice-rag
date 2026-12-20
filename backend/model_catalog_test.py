@@ -53,6 +53,9 @@ class _config:
 OPENAI_LISTING = [
     ("gpt-6.3-astra", 1790000000), ("gpt-6.2-sol", 1785000000), ("gpt-6.1-terra", 1780000000),
     ("gpt-6-luna", 1770000000), ("gpt-6-astra", 1769000000), ("gpt-6.1-sol", 1779000000),
+    # A specialised edition, newer than its base: production picked this for
+    # every Instant and quick-voice turn on 2026-12-20.
+    ("gpt-6-luna-healthcare", 1795000000), ("gpt-5.4", 1739000000),
     ("gpt-5.4-mini", 1740000000), ("gpt-5.4-nano", 1740000001), ("gpt-5.5-pro", 1750000000),
     ("gpt-4o", 1700000000), ("gpt-4o-2024-08-06", 1700000001), ("gpt-4.1-mini", 1710000000),
     ("gpt-3.5-turbo", 1600000000), ("gpt-4-turbo", 1650000000),
@@ -127,7 +130,7 @@ def test_models_that_cannot_call_tools_are_not_offered() -> None:
 def test_newest_first_and_retiring_last() -> None:
     with _upstream():
         ids = [m.id for m in _live() or []]
-    check("newest model first", ids[0] == "gpt-6.3-astra", str(ids))
+    check("newest model first", ids[0] == "gpt-6-luna-healthcare", str(ids))
     retiring = [i for i in ids if i in model_catalog.RETIRING]
     check("retiring models sorted last", ids[-len(retiring):] == retiring, str(ids))
 
@@ -175,6 +178,17 @@ def test_a_substitute_is_never_a_retiring_model_when_a_current_one_exists() -> N
         m = resolve(OPENAI, _live())
     check("voice substitute is current", m.voice not in model_catalog.RETIRING, m.voice)
     check("voice substitute is the balanced tier", m.voice == "gpt-6.1-terra", m.voice)
+
+
+def test_a_specialised_variant_is_never_picked_unasked() -> None:
+    with _upstream(), _config(INSTANT_MODEL="gpt-4.1-nano", QUICK_VOICE_MODEL="gpt-4.1-nano"):
+        live = _live()
+        m = resolve(OPENAI, live)
+    check("instant: base model, not the healthcare edition", m.instant == "gpt-6-luna", m.instant)
+    check("quick voice: base model, not the healthcare edition", m.quick_voice == "gpt-6-luna", m.quick_voice)
+    check("the variant is still offered to pick by hand", "gpt-6-luna-healthcare" in m.chat)
+    check("a smaller size is not mistaken for a variant",
+          not model_catalog._is_variant(describe(OPENAI, "gpt-5.4-mini"), live or []))
 
 
 def test_configured_models_win_when_available() -> None:

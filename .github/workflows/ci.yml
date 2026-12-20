@@ -34,6 +34,7 @@ jobs:
       - run: python -m backend.web_search_test
       - run: python -m backend.ratelimit_test
       - run: python -m backend.model_catalog_test
+      - run: python -m backend.agent_responses_test
 
   frontend:
     name: Frontend typecheck, tests and build

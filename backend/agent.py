@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_chunk_to_message
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 
@@ -65,6 +65,14 @@ def _get_llm(
         # langchain routes some model names to OpenAI's Responses API, which
         # the other providers do not serve. Chat completions is what they share.
         options["use_responses_api"] = False
+    elif providers.is_reasoning_model(provider, model):
+        # OpenAI's current reasoning models refuse function tools together with
+        # reasoning_effort on Chat Completions ("Function tools with
+        # reasoning_effort are not supported for gpt-5.5 in
+        # /v1/chat/completions"), and some refuse tools there outright. The
+        # Responses API takes both, so every OpenAI reasoning model goes there.
+        # langchain turns `reasoning_effort` into `reasoning.effort` for it.
+        options["use_responses_api"] = True
     # Decided by the model, not by the caller: a `reasoning_effort` aimed at a
     # chat model is dropped rather than passed through to a 400.
     options.update(providers.sampling_options(provider, model, reasoning_effort))
@@ -87,7 +95,9 @@ async def warm_models(models: list[str], provider: Provider | None = None) -> No
         if not model:
             continue
         try:
-            await _get_llm(model, None, provider=provider).ainvoke("hi", max_tokens=1)
+            # 16, not 1: the Responses API, which OpenAI reasoning models now
+            # use, refuses a max_output_tokens below 16.
+            await _get_llm(model, None, provider=provider).ainvoke("hi", max_tokens=16)
             log.info("warmed model connection: %s", model)
         except Exception as e:  # noqa: BLE001 — warmup must never block startup
             log.warning("model warmup failed for %s: %s", model, e)
@@ -292,8 +302,11 @@ async def agent_stream(
             log.info("turn done in %s", ms(started))
             return
 
-        # Record the assistant turn (with its tool calls), then run each tool.
-        convo.append(AIMessage(content=gathered.content or "", tool_calls=tool_calls))
+        # Record the assistant turn as the model produced it, then run each
+        # tool. Rebuilding it from text and tool calls alone would drop the
+        # reasoning items, and the Responses API refuses a function call sent
+        # back without the reasoning that preceded it.
+        convo.append(message_chunk_to_message(gathered))
         for tc in tool_calls:
             args = tc.get("args") or {}
             yield {"type": "tool", "name": tc.get("name", ""), "query": str(args.get("query", ""))}

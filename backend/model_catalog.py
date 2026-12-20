@@ -204,15 +204,26 @@ def reset() -> None:
 
 
 # ── Roles ───────────────────────────────────────────────────────────────────
+def _is_variant(m: ModelInfo, others: list[ModelInfo]) -> bool:
+    """A specialised edition of another listed model of the same tier:
+    `gpt-6-luna-healthcare` next to `gpt-6-luna`. Fine to pick by hand, wrong
+    to answer general questions with unasked. The same-tier condition keeps
+    `gpt-5.4-mini` (a different size of `gpt-5.4`, not an edition) eligible."""
+    return any(o.id != m.id and o.tier == m.tier and m.id.startswith(o.id + "-") for o in others)
+
+
 def _substitute(provider: Provider, role: str, live: list[ModelInfo]) -> str | None:
     current = [m for m in live if m.retires is None] or live
     if role == "thinking":
         current = [m for m in current if m.reasoning] or current
+    # Newest alone isn't enough: a specialised variant is often the newest
+    # entry in its tier, and was once picked for every Instant turn.
+    general = [m for m in current if not _is_variant(m, current)] or current
     for tier in _ROLE_TIERS[role]:
-        for m in current:  # already newest first
+        for m in general:  # already newest first
             if m.tier == tier:
                 return m.id
-    return current[0].id if current else None
+    return general[0].id if general else None
 
 
 def resolve(provider: Provider, live: list[ModelInfo] | None) -> Models:
