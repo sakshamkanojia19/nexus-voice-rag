@@ -95,12 +95,47 @@ export function useAccessGate({ auth, onSatisfied, onDeferred }: Options): UseAc
   const onDeferredRef = useRef(onDeferred);
   onDeferredRef.current = onDeferred;
 
+  // Probed until it answers. It used to be asked once: a backend still cold-
+  // starting (Cloud Run scales to zero), or a blip during a deploy, left caps
+  // null for the whole visit, and everything waiting on it with it: the API
+  // key row, the access gate, the model list. Retries back off to 15 s, and a
+  // tab coming back into focus or back online tries again at once.
   useEffect(() => {
     let cancelled = false;
-    void healthCheck()
-      .then((h) => { if (!cancelled) setCaps(h); })
-      .catch((e) => debugLog("capabilities unavailable", e));
-    return () => { cancelled = true; };
+    let timer = 0;
+    let attempt = 0;
+    let inFlight = false;
+    const probe = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void healthCheck()
+        .then((h) => {
+          if (!cancelled) setCaps(h);
+          cancelled = true; // answered: stop probing
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          attempt += 1;
+          const wait = Math.min(15_000, 1000 * 2 ** (attempt - 1));
+          debugLog(`capabilities unavailable (attempt ${attempt}), retrying in ${wait}ms`, e);
+          timer = window.setTimeout(probe, wait);
+        })
+        .finally(() => { inFlight = false; });
+    };
+    const retryNow = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      probe();
+    };
+    probe();
+    window.addEventListener("online", retryNow);
+    window.addEventListener("focus", retryNow);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retryNow);
+      window.removeEventListener("focus", retryNow);
+    };
   }, []);
 
   const requirements = requirementsFrom(caps);

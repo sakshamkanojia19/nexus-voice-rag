@@ -326,7 +326,10 @@ export interface ServerCapabilities {
 }
 
 export async function healthCheck(): Promise<ServerCapabilities> {
-  const res = await fetch(`${config.apiUrl}/health`, authInit());
+  // Bounded, so a request stuck behind a cold start fails into a retry rather
+  // than hanging; a cold start itself finishes well inside this.
+  const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(25_000) : undefined;
+  const res = await fetch(`${config.apiUrl}/health`, authInit({ signal }));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as ServerCapabilities;
 }

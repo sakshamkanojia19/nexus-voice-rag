@@ -52,6 +52,9 @@ export interface BackendOptions {
    * choosing which barge-in rule fires. Defaults to the question again.
    */
   bargeIn?: { transcript: string; delayMs?: number };
+  /** Answer /health with a 503 this many times first, like a backend that is
+   *  still cold-starting. */
+  healthFailures?: number;
 }
 
 export const reply = (text: string): ChatEvent[] => [
@@ -64,6 +67,7 @@ export const reply = (text: string): ChatEvent[] => [
 export async function fakeBackend(page: Page, options: BackendOptions | ChatEvent[]): Promise<Calls> {
   const opts: BackendOptions = Array.isArray(options) ? { reply: options } : options;
   const calls: Calls = { transcribeBytes: [], chat: [], bargeInAt: null };
+  let healthFailuresLeft = opts.healthFailures ?? 0;
   await page.route(`${API}/**`, async (route: Route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -73,6 +77,10 @@ export async function fakeBackend(page: Page, options: BackendOptions | ChatEven
     try {
       if (req.method() === "OPTIONS") return await route.fulfill({ status: 204, headers: CORS });
       if (path === "/health") {
+        if (healthFailuresLeft > 0) {
+          healthFailuresLeft -= 1;
+          return await route.fulfill({ status: 503, headers: CORS, body: "starting" });
+        }
         return await json({
           status: "ok", provider: "openai", chat_ok: true,
           auth: { supabase_configured: false, authenticated: false, required: false },
